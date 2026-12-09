@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text;
 using GaussianSplatting.Runtime;
@@ -27,7 +28,11 @@ public class GaussianPhysicsObject : MonoBehaviour
     public enum ColliderGenerationMode
     {
         Legacy = 0,
-        Surface = 1
+        Surface = 1,
+        [InspectorName("Gaussian-Aware")]
+        GaussianAware = 2,
+        [InspectorName("Voxel Collision")]
+        VoxelCollision = 3
     }
 
     [Header("Collider Mode")]
@@ -36,6 +41,48 @@ public class GaussianPhysicsObject : MonoBehaviour
     [Range(0.02f, 0.5f)] public float surfaceMaxNormalRatio = 0.15f;
     [Range(0.05f, 0.9f)] public float surfaceMinTangentRatio = 0.2f;
     [Range(0.05f, 0.75f)] public float surfaceMaxThicknessRatio = 0.3f;
+    [Header("Gaussian-Aware")]
+    [Tooltip("Mahalanobis distance cutoff. Voxels outside this ellipsoid are ignored.")]
+    [Range(1f, 4f)] public float gaussianInfluenceSigma = 2.5f;
+    [Tooltip("A voxel is occupied when the summed Gaussian contributions reach this value.")]
+    [Range(0.05f, 1.5f)] public float gaussianOccupancyThreshold = 0.25f;
+    [Tooltip("World-axis voxel edge length. Generation does not change this value.")]
+    [Min(0.01f)] public float gaussianVoxelSize = 0.2f;
+    public bool showGaussianVoxelPreview = true;
+    public bool showVoxelColliderPreview = true;
+    public bool removeIsolatedVoxels = true;
+    public bool closeSmallGaps = true;
+    [HideInInspector] public int voxelPostRemoved;
+    [HideInInspector] public int voxelPostAdded;
+    [HideInInspector] public string voxelColliderAssetKey;
+    [HideInInspector] public string[] voxelColliderAssetPaths;
+    [HideInInspector] public int voxelColliderVertices;
+    [HideInInspector] public int voxelColliderTriangles;
+    [HideInInspector] public int voxelColliderParts;
+    [HideInInspector]
+    [Tooltip("Voxel Collision에서 복셀 중심의 기여도 합이 이 값 이상이면 점유입니다.")]
+    [Range(0.01f, 1.5f)] public float voxelOpacityThreshold = 0.1f;
+    [NonSerialized] public Vector3 gaussianVoxelOrigin;
+    [NonSerialized] public Vector3Int gaussianVoxelGrid;
+    [NonSerialized] public int gaussianVoxelOccupied;
+    [NonSerialized] public int gaussianVoxelPreviewCount;
+    [NonSerialized] public int[] gaussianVoxelPreviewFlats;
+    // Flat index x + grid.x * (y + grid.y * z). Set bits are occupied voxels for a later fill/carve stage.
+    [NonSerialized] public uint[] gaussianVoxelOccupancyBits;
+    [NonSerialized] public bool gaussianVoxelPreviewIsPartial;
+    [NonSerialized] public float gaussianVoxelBakedSize;
+    [NonSerialized] public float gaussianVoxelBakedThreshold;
+    [NonSerialized] public int gaussianVoxelChunkSize;
+    [NonSerialized] public int gaussianVoxelChunkCount;
+    [NonSerialized] public Vector3Int[] gaussianVoxelChunkCoords;
+    // ChunkSize^3 bits per chunk, 2 uints when ChunkSize is 4. Local index x + size * (y + size * z).
+    [NonSerialized] public uint[] gaussianVoxelChunkBits;
+    [NonSerialized] public int gaussianVoxelExposedFaces;
+    [NonSerialized] public long gaussianVoxelAllocatedBytes;
+    [NonSerialized] public long gaussianVoxelTotalTests;
+    [NonSerialized] public Mesh gaussianVoxelPreviewMesh;
+    Material voxelPreviewMaterial;
+    Material colliderPreviewMaterial;
     public bool drawColliderModeGizmos = true;
     [Range(100, 8000)] public int colliderGizmoBudget = 2000;
 
@@ -97,6 +144,12 @@ public class GaussianPhysicsObject : MonoBehaviour
             return;
         }
 
+        if (colliderMode == ColliderGenerationMode.VoxelCollision)
+        {
+            Debug.Log("[GaussianPhysicsObject] Voxel Collision 모드는 이 버튼으로 Collider를 만들지 않습니다. Inspector에서 Generate Voxels 후 Generate Colliders를 사용하세요. 루트 Transform과 기존 Collider는 유지합니다.");
+            return;
+        }
+
         if (density.densityShader == null)
         {
             Debug.LogError("[GaussianPhysicsObject] DensityCompute.densityShader가 비어 있습니다.");
@@ -114,6 +167,16 @@ public class GaussianPhysicsObject : MonoBehaviour
             }
 
             density.GenerateSurfaceColliders(splatData, physicsRoot, CreateSurfaceSettings());
+        }
+        else if (colliderMode == ColliderGenerationMode.GaussianAware)
+        {
+            Debug.Log("[GaussianPhysicsObject] Gaussian-Aware 모드는 루트 Transform과 수평 보정을 바꾸지 않습니다.");
+            density.GenerateGaussianAwareColliders(
+                splatData,
+                physicsRoot,
+                gaussianInfluenceSigma,
+                gaussianOccupancyThreshold,
+                CreateSurfaceSettings());
         }
         else
         {
@@ -228,8 +291,101 @@ public class GaussianPhysicsObject : MonoBehaviour
         return true;
     }
 
+    public bool GenerateGaussianVoxelPreview(ComputeShader shader, GaussianVoxelPreview.Progress progress)
+    {
+        if (splatRenderer == null)
+        {
+            Debug.LogError("[GaussianVoxel] 렌더러가 없습니다. 기존 Collider와 이전 미리보기를 유지합니다.");
+            return false;
+        }
+
+        if (!GaussianVoxelPreview.TryBuild(
+            splatData,
+            splatRenderer.transform.localToWorldMatrix,
+            gaussianVoxelSize,
+            gaussianInfluenceSigma,
+            shader,
+            progress,
+            out GaussianVoxelPreview.Result result))
+        {
+            Debug.LogError("[GaussianVoxel] " + result.message);
+            return false;
+        }
+
+        gaussianVoxelOrigin = result.origin;
+        gaussianVoxelGrid = result.grid;
+        gaussianVoxelOccupied = result.occupied;
+        gaussianVoxelPreviewCount = result.previewCount;
+        gaussianVoxelPreviewFlats = result.previewFlats;
+        Debug.Log(
+            "[GaussianVoxel] 점유 " + result.occupied +
+            ", 미리보기 " + result.previewCount +
+            ", 격자 " + result.grid.x + "x" + result.grid.y + "x" + result.grid.z +
+            ", VoxelSize " + gaussianVoxelSize.ToString("F4") +
+            ", k " + gaussianInfluenceSigma.ToString("F2") +
+            ", 사용 " + result.accepted +
+            ", 불투명도제외 " + result.skippedOpacity +
+            ", AABB초과 " + result.skippedOversized +
+            ", 예상검사 " + result.estimatedTests +
+            ". 판정은 월드 복셀 중심의 d^2 <= k^2 이고 불투명도 " + GaussianVoxelPreview.MinOpacity.ToString("F3") +
+            " 미만은 제외합니다. Collider는 만들지 않았습니다.");
+        return true;
+    }
+
+    public void ClearGaussianVoxelPreview()
+    {
+        gaussianVoxelPreviewFlats = null;
+        gaussianVoxelOccupancyBits = null;
+        gaussianVoxelChunkCoords = null;
+        gaussianVoxelChunkBits = null;
+        gaussianVoxelOccupied = 0;
+        gaussianVoxelPreviewCount = 0;
+        gaussianVoxelExposedFaces = 0;
+        gaussianVoxelChunkCount = 0;
+        gaussianVoxelChunkSize = 0;
+        gaussianVoxelAllocatedBytes = 0;
+        gaussianVoxelTotalTests = 0;
+        gaussianVoxelPreviewIsPartial = false;
+        gaussianVoxelBakedSize = 0f;
+        gaussianVoxelBakedThreshold = 0f;
+        gaussianVoxelGrid = Vector3Int.zero;
+        DestroyPreviewMesh();
+        Debug.Log("[GaussianVoxel] 점유 복셀과 미리보기를 지웠습니다. Collider는 유지합니다.");
+    }
+
+    public void DestroyPreviewMesh()
+    {
+        if (gaussianVoxelPreviewMesh == null)
+            return;
+        if (Application.isPlaying)
+            Destroy(gaussianVoxelPreviewMesh);
+        else
+            DestroyImmediate(gaussianVoxelPreviewMesh);
+        gaussianVoxelPreviewMesh = null;
+    }
+
+    void OnDestroy()
+    {
+        DestroyPreviewMesh();
+        DestroyEditorMaterial(ref voxelPreviewMaterial);
+        DestroyEditorMaterial(ref colliderPreviewMaterial);
+    }
+
+    void DestroyEditorMaterial(ref Material material)
+    {
+        if (material == null)
+            return;
+        if (Application.isPlaying)
+            Destroy(material);
+        else
+            DestroyImmediate(material);
+        material = null;
+    }
+
     void OnDrawGizmosSelected()
     {
+        DrawGaussianVoxelPreview();
+        DrawVoxelColliderPreview();
         DrawAlignmentGizmos();
         DrawColliderModeGizmos();
         if (!drawGroundGizmo || !planeValid || estimatedNormal.sqrMagnitude < 1e-6f)
@@ -580,6 +736,52 @@ public class GaussianPhysicsObject : MonoBehaviour
         }
 
         return null;
+    }
+
+    void DrawGaussianVoxelPreview()
+    {
+        if (colliderMode != ColliderGenerationMode.VoxelCollision || !showGaussianVoxelPreview || gaussianVoxelPreviewMesh == null)
+            return;
+
+        if (voxelPreviewMaterial == null)
+        {
+            Shader shader = Shader.Find("Hidden/GsPhysicsToolkit/VoxelPreview");
+            if (shader == null)
+                return;
+            voxelPreviewMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+        }
+
+        voxelPreviewMaterial.SetPass(0);
+        Graphics.DrawMeshNow(gaussianVoxelPreviewMesh, Matrix4x4.identity);
+    }
+
+    void DrawVoxelColliderPreview()
+    {
+        if (colliderMode != ColliderGenerationMode.VoxelCollision || !showVoxelColliderPreview || generatedColliders == null)
+            return;
+
+        VoxelColliderPart[] parts = generatedColliders.GetComponentsInChildren<VoxelColliderPart>(true);
+        if (parts == null || parts.Length == 0)
+            return;
+
+        if (colliderPreviewMaterial == null)
+        {
+            Shader shader = Shader.Find("Hidden/GsPhysicsToolkit/ColliderPreview");
+            if (shader == null)
+                return;
+            colliderPreviewMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+        }
+
+        colliderPreviewMaterial.SetPass(0);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (parts[i] == null)
+                continue;
+            MeshCollider meshCollider = parts[i].GetComponent<MeshCollider>();
+            if (meshCollider == null || meshCollider.sharedMesh == null)
+                continue;
+            Graphics.DrawMeshNow(meshCollider.sharedMesh, parts[i].transform.localToWorldMatrix);
+        }
     }
 
     void DrawAlignmentGizmos()

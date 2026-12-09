@@ -1,11 +1,17 @@
 ﻿#pragma kernel CSMain
+#pragma kernel CSGaussianAware
 RWStructuredBuffer<uint> _VoxelGrid;
 StructuredBuffer<float3> _Positions;
+// 4 float4 per Gaussian: pos.xyz+opacity, axisX, axisY, axisZ. Axes already include scale.
+StructuredBuffer<float4> _GaussianPackets;
 float _VoxelSize;
 float4 _MinBounds;
 int _GridSizeX, _GridSizeY, _GridSizeZ;
 int _IndexOffset;
 int _PointCount;
+float _InfluenceSigma;
+float _QuantizeScale;
+int _MaxHalfExtent;
 
 [numthreads(64, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
@@ -22,5 +28,102 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (gridIdx.x >= 0 && gridIdx.x < _GridSizeX && gridIdx.y >= 0 && gridIdx.y < _GridSizeY && gridIdx.z >= 0 && gridIdx.z < _GridSizeZ)
     {
         InterlockedAdd(_VoxelGrid[gridIdx.x + _GridSizeX * (gridIdx.y + _GridSizeY * gridIdx.z)], 1);
+    }
+}
+
+// One thread per Gaussian. Only voxels inside the influence AABB are touched.
+// Contribution is opacity * exp(-0.5 * mahalanobis^2), summed with fixed-point atomics.
+[numthreads(64, 1, 1)]
+void CSGaussianAware(uint3 id : SV_DispatchThreadID)
+{
+    uint index = id.x + (uint)_IndexOffset;
+    if (index >= (uint)_PointCount || _VoxelSize <= 0.0)
+        return;
+
+    uint packet = index * 4u;
+    float4 posOpacity = _GaussianPackets[packet];
+    float opacity = posOpacity.w;
+    if (opacity <= 0.0)
+        return;
+
+    float3 pos = posOpacity.xyz;
+    float3 ax = _GaussianPackets[packet + 1u].xyz;
+    float3 ay = _GaussianPackets[packet + 2u].xyz;
+    float3 az = _GaussianPackets[packet + 3u].xyz;
+    float sx2 = dot(ax, ax);
+    float sy2 = dot(ay, ay);
+    float sz2 = dot(az, az);
+    if (sx2 < 1e-12 || sy2 < 1e-12 || sz2 < 1e-12)
+        return;
+
+    float invSx4 = 1.0 / (sx2 * sx2);
+    float invSy4 = 1.0 / (sy2 * sy2);
+    float invSz4 = 1.0 / (sz2 * sz2);
+    float sigma = max(_InfluenceSigma, 0.0);
+    float sigma2 = sigma * sigma;
+
+    float covX = ax.x * ax.x + ay.x * ay.x + az.x * az.x;
+    float covY = ax.y * ax.y + ay.y * ay.y + az.y * az.y;
+    float covZ = ax.z * ax.z + ay.z * ay.z + az.z * az.z;
+    float hx = sigma * sqrt(max(covX, 0.0));
+    float hy = sigma * sqrt(max(covY, 0.0));
+    float hz = sigma * sqrt(max(covZ, 0.0));
+
+    int ix0 = (int)floor((pos.x - hx - _MinBounds.x) / _VoxelSize);
+    int iy0 = (int)floor((pos.y - hy - _MinBounds.y) / _VoxelSize);
+    int iz0 = (int)floor((pos.z - hz - _MinBounds.z) / _VoxelSize);
+    int ix1 = (int)floor((pos.x + hx - _MinBounds.x) / _VoxelSize);
+    int iy1 = (int)floor((pos.y + hy - _MinBounds.y) / _VoxelSize);
+    int iz1 = (int)floor((pos.z + hz - _MinBounds.z) / _VoxelSize);
+
+    int cap = _MaxHalfExtent;
+    if (cap < 0) cap = 0;
+    if (cap > 4) cap = 4;
+    int cx = (int)floor((pos.x - _MinBounds.x) / _VoxelSize);
+    int cy = (int)floor((pos.y - _MinBounds.y) / _VoxelSize);
+    int cz = (int)floor((pos.z - _MinBounds.z) / _VoxelSize);
+    ix0 = max(ix0, cx - cap);
+    iy0 = max(iy0, cy - cap);
+    iz0 = max(iz0, cz - cap);
+    ix1 = min(ix1, cx + cap);
+    iy1 = min(iy1, cy + cap);
+    iz1 = min(iz1, cz + cap);
+
+    ix0 = max(ix0, 0);
+    iy0 = max(iy0, 0);
+    iz0 = max(iz0, 0);
+    ix1 = min(ix1, _GridSizeX - 1);
+    iy1 = min(iy1, _GridSizeY - 1);
+    iz1 = min(iz1, _GridSizeZ - 1);
+    if (ix0 > ix1 || iy0 > iy1 || iz0 > iz1)
+        return;
+
+    [loop]
+    for (int z = iz0; z <= iz1; z++)
+    {
+        [loop]
+        for (int y = iy0; y <= iy1; y++)
+        {
+            [loop]
+            for (int x = ix0; x <= ix1; x++)
+            {
+                float3 voxelCenter = _MinBounds.xyz + (float3(x, y, z) + 0.5) * _VoxelSize;
+                float3 delta = voxelCenter - pos;
+                float dx = dot(ax, delta);
+                float dy = dot(ay, delta);
+                float dz = dot(az, delta);
+                float m2 = dx * dx * invSx4 + dy * dy * invSy4 + dz * dz * invSz4;
+                if (m2 > sigma2)
+                    continue;
+
+                float contribution = opacity * exp(-0.5 * m2);
+                uint quantized = (uint)(contribution * _QuantizeScale + 0.5);
+                if (quantized == 0)
+                    continue;
+
+                uint flat = (uint)x + (uint)_GridSizeX * ((uint)y + (uint)_GridSizeY * (uint)z);
+                InterlockedAdd(_VoxelGrid[flat], quantized);
+            }
+        }
     }
 }

@@ -27,9 +27,21 @@ public class GaussianColliderWindow : EditorWindow
             {
                 autoLevelOnCreate = EditorGUILayout.Toggle("생성 시 자동 수평 보정", autoLevelOnCreate);
             }
-            else
+            else if (colliderMode == GaussianPhysicsObject.ColliderGenerationMode.Surface)
             {
                 EditorGUILayout.HelpBox("Surface 모드는 자동 수평 보정을 적용하지 않습니다. 원본 PLY 기울기를 유지합니다.", MessageType.Info);
+            }
+            else if (colliderMode == GaussianPhysicsObject.ColliderGenerationMode.VoxelCollision)
+            {
+                EditorGUILayout.HelpBox(
+                    "Voxel Collision 모드는 루트 Transform을 바꾸지 않습니다. Inspector에서 Generate Voxels로 점유 복셀을 만든 뒤 Generate Colliders로 MeshCollider를 저장하세요.",
+                    MessageType.Info);
+            }
+            else
+            {
+                EditorGUILayout.HelpBox(
+                    "Gaussian-Aware 모드는 루트 Transform을 바꾸지 않습니다. 영향 범위 2.5, 점유 임계값 0.25와 Surface PCA 설정은 생성 후 Inspector에서 조절합니다.",
+                    MessageType.Info);
             }
             EditorGUILayout.HelpBox(
                 "같은 PLY로 만든 SplatData와 GaussianSplatAsset을 연결합니다. 렌더러 Local Scale은 (-1, -1, -1)이고 Collider는 SplatData 좌표를 그대로 사용합니다.",

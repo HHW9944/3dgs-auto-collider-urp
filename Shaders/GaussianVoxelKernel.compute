@@ -1,0 +1,181 @@
+#pragma kernel CSMain
+#pragma kernel CSClear
+#pragma kernel CSOpacity
+#pragma target 5.0
+
+// World-axis voxel center is occupied when it lies inside the k-sigma ellipsoid.
+struct GaussianStamp
+{
+    float4 position;
+    float4 axisA;
+    float4 axisB;
+    float4 axisC;
+    int4 cellMin;
+    int4 cellMax;
+};
+
+RWStructuredBuffer<uint> _Occupancy;
+StructuredBuffer<GaussianStamp> _Gaussians;
+float _VoxelSize;
+float _K2;
+float _MinOpacity;
+float4 _Origin;
+int _GridX;
+int _GridY;
+int _GridZ;
+int _IndexOffset;
+int _GaussianCount;
+int _MaxVoxelsPerGaussian;
+float _ContributionScale;
+float _CutoffK2;
+int _ClearCount;
+int _ChunkSize;
+
+float GaussianMahalanobisSqr(float3 p, float3 mu, float3 a, float3 b, float3 c)
+{
+    float3 delta = p - mu;
+    float ta = dot(delta, a) / dot(a, a);
+    float tb = dot(delta, b) / dot(b, b);
+    float tc = dot(delta, c) / dot(c, c);
+    return ta * ta + tb * tb + tc * tc;
+}
+
+[numthreads(64, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    uint index = id.x + (uint)_IndexOffset;
+    if (index >= (uint)_GaussianCount || _VoxelSize <= 0.0)
+        return;
+
+    GaussianStamp stamp = _Gaussians[index];
+    if (stamp.position.w < _MinOpacity)
+        return;
+
+    int minX = stamp.cellMin.x;
+    int minY = stamp.cellMin.y;
+    int minZ = stamp.cellMin.z;
+    int maxX = stamp.cellMax.x;
+    int maxY = stamp.cellMax.y;
+    int maxZ = stamp.cellMax.z;
+    if (minX > maxX || minY > maxY || minZ > maxZ)
+        return;
+    if (minX < 0 || minY < 0 || minZ < 0 || maxX >= _GridX || maxY >= _GridY || maxZ >= _GridZ)
+        return;
+
+    int spanX = maxX - minX + 1;
+    int spanY = maxY - minY + 1;
+    int spanZ = maxZ - minZ + 1;
+    if (spanX <= 0 || spanY <= 0 || spanZ <= 0)
+        return;
+    uint span = (uint)spanX * (uint)spanY * (uint)spanZ;
+    if (span == 0u || span > (uint)_MaxVoxelsPerGaussian)
+        return;
+
+    float3 mu = stamp.position.xyz;
+    float3 axisA = stamp.axisA.xyz;
+    float3 axisB = stamp.axisB.xyz;
+    float3 axisC = stamp.axisC.xyz;
+    if (dot(axisA, axisA) <= 1e-12 || dot(axisB, axisB) <= 1e-12 || dot(axisC, axisC) <= 1e-12)
+        return;
+
+    uint previous = 0u;
+    [loop]
+    for (int z = minZ; z <= maxZ; z++)
+    {
+        [loop]
+        for (int y = minY; y <= maxY; y++)
+        {
+            [loop]
+            for (int x = minX; x <= maxX; x++)
+            {
+                float3 center = _Origin.xyz + (float3(x, y, z) + 0.5) * _VoxelSize;
+                float distanceSqr = GaussianMahalanobisSqr(center, mu, axisA, axisB, axisC);
+                if (distanceSqr > _K2)
+                    continue;
+
+                uint flat = (uint)x + (uint)_GridX * ((uint)y + (uint)_GridY * (uint)z);
+                InterlockedOr(_Occupancy[flat >> 5], 1u << (flat & 31u), previous);
+            }
+        }
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CSClear(uint3 id : SV_DispatchThreadID)
+{
+    uint index = id.x + (uint)_IndexOffset;
+    if (index >= (uint)_ClearCount)
+        return;
+    _Occupancy[index] = 0;
+}
+
+// Contribution at a voxel center is opacity * exp(-0.5 * mahalanobis^2).
+// Several Gaussians add into the same voxel. This is not a published SplatTransform formula.
+[numthreads(64, 1, 1)]
+void CSOpacity(uint3 id : SV_DispatchThreadID)
+{
+    uint index = id.x + (uint)_IndexOffset;
+    if (index >= (uint)_GaussianCount || _VoxelSize <= 0.0)
+        return;
+
+    GaussianStamp stamp = _Gaussians[index];
+    float opacity = stamp.position.w;
+    if (opacity < 0.0005)
+        return;
+
+    int minX = stamp.cellMin.x;
+    int minY = stamp.cellMin.y;
+    int minZ = stamp.cellMin.z;
+    int maxX = stamp.cellMax.x;
+    int maxY = stamp.cellMax.y;
+    int maxZ = stamp.cellMax.z;
+    if (minX > maxX || minY > maxY || minZ > maxZ)
+        return;
+    if (_ChunkSize <= 0 || minX < 0 || minY < 0 || minZ < 0 || maxX >= _ChunkSize || maxY >= _ChunkSize || maxZ >= _ChunkSize)
+        return;
+
+    int spanX = maxX - minX + 1;
+    int spanY = maxY - minY + 1;
+    int spanZ = maxZ - minZ + 1;
+    if (spanX <= 0 || spanY <= 0 || spanZ <= 0)
+        return;
+    uint span = (uint)spanX * (uint)spanY * (uint)spanZ;
+    if (span == 0u || span > (uint)_MaxVoxelsPerGaussian)
+        return;
+
+    float3 mu = stamp.position.xyz;
+    float3 axisA = stamp.axisA.xyz;
+    float3 axisB = stamp.axisB.xyz;
+    float3 axisC = stamp.axisC.xyz;
+    if (dot(axisA, axisA) <= 1e-12 || dot(axisB, axisB) <= 1e-12 || dot(axisC, axisC) <= 1e-12)
+        return;
+
+    float3 chunkVoxel = float3(stamp.axisA.w, stamp.axisB.w, stamp.axisC.w);
+    uint chunkBase = (uint)stamp.cellMin.w;
+    uint chunkStride = (uint)_ChunkSize;
+
+    [loop]
+    for (int z = minZ; z <= maxZ; z++)
+    {
+        [loop]
+        for (int y = minY; y <= maxY; y++)
+        {
+            [loop]
+            for (int x = minX; x <= maxX; x++)
+            {
+                float3 center = _Origin.xyz + (chunkVoxel + float3(x, y, z) + 0.5) * _VoxelSize;
+                float distanceSqr = GaussianMahalanobisSqr(center, mu, axisA, axisB, axisC);
+                if (distanceSqr <= _CutoffK2)
+                {
+                    float weight = opacity * exp(-0.5 * distanceSqr);
+                    uint quantum = (uint)(weight * _ContributionScale + 0.5);
+                    uint local = (uint)x + chunkStride * ((uint)y + chunkStride * (uint)z);
+                    uint flat = chunkBase + local;
+                    // Two-argument InterlockedAdd. InterlockedExchange makes this kernel invalid on DX12.
+                    if (quantum > 0u && flat < (uint)_ClearCount)
+                        InterlockedAdd(_Occupancy[flat], quantum);
+                }
+            }
+        }
+    }
+}
