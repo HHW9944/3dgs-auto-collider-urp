@@ -1,6 +1,7 @@
 using GsPhysicsToolkit.Physics;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 [CustomEditor(typeof(CollisionDebugMode))]
 public class CollisionDebugModeEditor : UnityEditor.Editor
@@ -14,6 +15,7 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
         if (mode == null || !mode.enableCollisionDebugMode || !mode.ShouldDrawHit || string.IsNullOrEmpty(mode.HitLabel))
             return;
 
+        Handles.zTest = CompareFunction.LessEqual;
         EnsureLabelStyle();
         string text = mode.HitLabel;
         if (mode.TryDescribeVoxel(mode.HitCollider, out string voxelText))
@@ -31,6 +33,7 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
         if (selected == null || selected.Length == 0)
             return;
 
+        Handles.zTest = CompareFunction.LessEqual;
         Matrix4x4 previousMatrix = Gizmos.matrix;
         Color previousColor = Gizmos.color;
         Gizmos.color = SelectedEditableColor;

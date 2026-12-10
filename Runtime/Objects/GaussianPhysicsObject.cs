@@ -6,7 +6,7 @@ using GsPhysicsToolkit.Core;
 using GsPhysicsToolkit.Physics;
 using UnityEngine;
 
-public class GaussianPhysicsObject : MonoBehaviour
+public partial class GaussianPhysicsObject : MonoBehaviour
 {
     public const string VisualName = "GaussianVisual";
     public const string RendererName = "GaussianSplatRenderer";
@@ -50,6 +50,11 @@ public class GaussianPhysicsObject : MonoBehaviour
     [Min(0.01f)] public float gaussianVoxelSize = 0.2f;
     public bool showGaussianVoxelPreview = true;
     public bool showVoxelColliderPreview = true;
+    public bool showVoxelColliderFaces = true;
+    public bool showVoxelColliderEdges = true;
+    public Color voxelColliderFaceColor = new Color(0.55f, 0.95f, 0.55f, 1f);
+    [Range(0f, 1f)] public float voxelColliderFaceOpacity = 0.25f;
+    public Color voxelColliderEdgeColor = new Color(0.06f, 0.38f, 0.1f, 1f);
     public bool removeIsolatedVoxels = true;
     public bool closeSmallGaps = true;
     [HideInInspector] public int voxelPostRemoved;
@@ -388,6 +393,7 @@ public class GaussianPhysicsObject : MonoBehaviour
     void OnDestroy()
     {
         DestroyPreviewMesh();
+        ReleaseVoxelBoxPreview();
         DestroyEditorMaterial(ref voxelPreviewMaterial);
         DestroyEditorMaterial(ref colliderPreviewMaterial);
     }
@@ -401,6 +407,11 @@ public class GaussianPhysicsObject : MonoBehaviour
         else
             DestroyImmediate(material);
         material = null;
+    }
+
+    void OnDrawGizmos()
+    {
+        DrawVoxelBoxColliderPreview();
     }
 
     void OnDrawGizmosSelected()

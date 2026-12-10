@@ -108,6 +108,9 @@ public partial class CollisionDebugMode : MonoBehaviour
     [System.NonSerialized] bool warnedKinematic;
     [System.NonSerialized] bool contactsHooked;
     [System.NonSerialized] int enterLogFrame = -1;
+    [System.NonSerialized] int nextHitColorIndex;
+    [System.NonSerialized] Color hitSequenceColor = HighlightColor;
+    [System.NonSerialized] BoxFaceInfo hitFace;
     [System.NonSerialized] HashSet<int> diagnosticKeys;
     [System.NonSerialized] HashSet<int> enterLoggedIds;
     List<ResolvedContact> resolvedContacts = new List<ResolvedContact>(8);
@@ -229,7 +232,7 @@ public partial class CollisionDebugMode : MonoBehaviour
         RefreshTracking();
         ApplyDebugPause();
 
-        if (showInGameView && ShouldDrawHit && !keepHitCollidersVisible && PolicyFor(hitCollider).body)
+        if (showInGameView && ShouldDrawHit && !keepHitCollidersVisible && PolicyFor(hitCollider).body && !PolicyFor(hitCollider).voxel)
             DrawRuntimeWire(hitCollider, HighlightColor);
     }
 
@@ -311,6 +314,8 @@ public partial class CollisionDebugMode : MonoBehaviour
     {
         debugActive = true;
         boundTarget = null;
+        nextHitColorIndex = 0;
+        hitSequenceColor = HighlightColor;
         HookContacts();
         RefreshTracking();
         Debug.Log(
@@ -701,6 +706,8 @@ public partial class CollisionDebugMode : MonoBehaviour
         hitKindKnown = false;
         hitExpireTime = 0f;
         hitNormal = Vector3.zero;
+        hitSequenceColor = HighlightColor;
+        hitFace = default;
     }
 
     void ApplyOrangeExperiment()
@@ -752,6 +759,9 @@ public partial class CollisionDebugMode : MonoBehaviour
 
     void DrawSceneGizmos()
     {
+#if UNITY_EDITOR
+        UnityEditor.Handles.zTest = UnityEngine.Rendering.CompareFunction.LessEqual;
+#endif
         if (keepHitCollidersVisible)
             DrawKeptHitGizmos();
 
@@ -782,8 +792,10 @@ public partial class CollisionDebugMode : MonoBehaviour
         VoxelDrawPolicy policy = PolicyFor(hitCollider);
         if (policy.body)
         {
-            Gizmos.color = HighlightColor;
+            Gizmos.color = LastHitWireColor();
             DrawWire(hitCollider);
+            if (policy.voxel)
+                DrawStoredHitFaceGizmo();
         }
 
         if (!IsHighlightFresh)
@@ -876,46 +888,14 @@ public partial class CollisionDebugMode : MonoBehaviour
 
     void UpdateHitLines()
     {
-        if (keepHitCollidersVisible || !showInGameView || !ShouldDrawHit || IsLiveContact(hitCollider) || !PolicyFor(hitCollider).body)
-        {
-            HideHitLines();
-            return;
-        }
+        HideHitLines();
+    }
 
-        EnsureHitLines();
-        if (hitLineRoot == null)
-            return;
-
-        hitLineRoot.SetActive(true);
-        Vector3 center = hitCollider.center;
-        Vector3 half = hitCollider.size * 0.5f;
-        Transform target = hitCollider.transform;
-        Vector3[] corners =
-        {
-            target.TransformPoint(center + new Vector3(-half.x, -half.y, -half.z)),
-            target.TransformPoint(center + new Vector3(half.x, -half.y, -half.z)),
-            target.TransformPoint(center + new Vector3(-half.x, half.y, -half.z)),
-            target.TransformPoint(center + new Vector3(half.x, half.y, -half.z)),
-            target.TransformPoint(center + new Vector3(-half.x, -half.y, half.z)),
-            target.TransformPoint(center + new Vector3(half.x, -half.y, half.z)),
-            target.TransformPoint(center + new Vector3(-half.x, half.y, half.z)),
-            target.TransformPoint(center + new Vector3(half.x, half.y, half.z))
-        };
-
-        Color color = IsHighlightFresh ? HighlightColor : new Color(1f, 0.75f, 0.1f, 0.85f);
-        if (hitLineMaterial != null)
-            hitLineMaterial.SetColor("_Color", color);
-        float width = Mathf.Max(hitCollider.size.magnitude * 0.035f, 0.12f);
-        for (int edge = 0; edge < hitLines.Length; edge++)
-        {
-            LineRenderer line = hitLines[edge];
-            line.startWidth = width;
-            line.endWidth = width;
-            line.startColor = color;
-            line.endColor = color;
-            line.SetPosition(0, corners[HitEdges[edge * 2]]);
-            line.SetPosition(1, corners[HitEdges[edge * 2 + 1]]);
-        }
+    Color LastHitWireColor()
+    {
+        if (hitCollider != null && PolicyFor(hitCollider).voxel)
+            return hitSequenceColor.a > 0f ? hitSequenceColor : VoxelHitColors[0];
+        return HighlightColor;
     }
 
     void EnsureHitLines()
@@ -931,7 +911,7 @@ public partial class CollisionDebugMode : MonoBehaviour
 
         hitLineMaterial = new Material(shader);
         hitLineMaterial.hideFlags = HideFlags.HideAndDontSave;
-        hitLineMaterial.renderQueue = 4001;
+        hitLineMaterial.SetColor("_Color", Color.white);
         hitLineRoot = new GameObject("CollisionDebugHitWire");
         hitLineRoot.hideFlags = HideFlags.HideAndDontSave;
         hitLines = new LineRenderer[12];

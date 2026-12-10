@@ -6,9 +6,17 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
+[InitializeOnLoad]
 [CustomEditor(typeof(GaussianPhysicsObject))]
 public class GaussianPhysicsObjectEditor : UnityEditor.Editor
 {
+    const string UnityBoxGizmoSuppressedKey = "GsPhysics.UnityBoxGizmoSuppressed";
+    const string UnityBoxGizmoWasEnabledKey = "GsPhysics.UnityBoxGizmoWasEnabled";
+
+    static GaussianPhysicsObjectEditor()
+    {
+        SceneView.duringSceneGui += _ => SyncUnityBoxColliderGizmos();
+    }
     const string DensityShaderPath = "Packages/com.3dgs.physics-toolkit/Shaders/DensityKernel.compute";
     const string VoxelShaderPath = "Packages/com.3dgs.physics-toolkit/Shaders/GaussianVoxelKernel.compute";
     const string ShaderSplatsGuid = "ed800126ae8844a67aad1974ddddd59c";
@@ -149,6 +157,16 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         EditorGUILayout.PropertyField(serializedObject.FindProperty("voxelOpacityThreshold"), new GUIContent("Voxel Opacity Threshold"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("showGaussianVoxelPreview"), new GUIContent("Show Voxel Preview"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelColliderPreview"), new GUIContent("Show Collider Preview"));
+        EditorGUI.BeginDisabledGroup(!serializedObject.FindProperty("showVoxelColliderPreview").boolValue);
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelColliderFaces"), new GUIContent("Show Collider Faces"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelColliderEdges"), new GUIContent("Show Collider Edges"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("voxelColliderFaceColor"), new GUIContent("Collider Face Color"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("voxelColliderFaceOpacity"), new GUIContent("Collider Face Opacity"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("voxelColliderEdgeColor"), new GUIContent("Collider Edge Color"));
+        EditorGUI.EndDisabledGroup();
+        EditorGUILayout.HelpBox(
+            "Faces/Edges는 Merged·Individual BoxCollider Scene Preview에만 적용됩니다. MeshCollider Preview와 충돌 디버깅 색은 바꾸지 않습니다. Preview가 켜진 채로 이 오브젝트를 선택하면 Unity 기본 BoxCollider Gizmo를 숨겨 중복 와이어를 막습니다.",
+            MessageType.None);
         EditorGUILayout.PropertyField(serializedObject.FindProperty("removeIsolatedVoxels"), new GUIContent("Remove Isolated Voxels"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("closeSmallGaps"), new GUIContent("Close Small Gaps"));
         EditorGUILayout.PropertyField(
@@ -349,6 +367,53 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         if (physicsObject.density != null)
             EditorUtility.SetDirty(physicsObject.density);
         MarkEdited(physicsObject);
+    }
+
+    static void SyncUnityBoxColliderGizmos()
+    {
+        bool hide = ShouldHideUnityBoxColliderGizmos();
+        bool suppressed = SessionState.GetBool(UnityBoxGizmoSuppressedKey, false);
+        if (hide)
+        {
+            if (suppressed)
+                return;
+            SessionState.SetBool(UnityBoxGizmoWasEnabledKey, TryGetBoxColliderGizmoEnabled());
+            SessionState.SetBool(UnityBoxGizmoSuppressedKey, true);
+            GizmoUtility.SetGizmoEnabled(typeof(BoxCollider), false, false);
+            return;
+        }
+
+        if (!suppressed)
+            return;
+        GizmoUtility.SetGizmoEnabled(typeof(BoxCollider), SessionState.GetBool(UnityBoxGizmoWasEnabledKey, true), false);
+        SessionState.SetBool(UnityBoxGizmoSuppressedKey, false);
+    }
+
+    static bool ShouldHideUnityBoxColliderGizmos()
+    {
+        GaussianPhysicsObject[] objects = UnityEngine.Object.FindObjectsByType<GaussianPhysicsObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        for (int i = 0; i < objects.Length; i++)
+        {
+            GaussianPhysicsObject physicsObject = objects[i];
+            if (physicsObject == null || !physicsObject.showVoxelColliderPreview)
+                continue;
+            if (physicsObject.colliderMode != GaussianPhysicsObject.ColliderGenerationMode.VoxelCollision)
+                continue;
+            if (physicsObject.voxelBoxCreated <= 0)
+                continue;
+            if (physicsObject.voxelColliderActiveOutput == GaussianPhysicsObject.VoxelColliderOutput.MergedBoxes
+                || physicsObject.voxelColliderActiveOutput == GaussianPhysicsObject.VoxelColliderOutput.IndividualBoxes)
+                return true;
+        }
+
+        return false;
+    }
+
+    static bool TryGetBoxColliderGizmoEnabled()
+    {
+        if (GizmoUtility.TryGetGizmoInfo(typeof(BoxCollider), out GizmoInfo info))
+            return info.gizmoEnabled;
+        return true;
     }
 
     static void MarkEdited(GaussianPhysicsObject physicsObject)

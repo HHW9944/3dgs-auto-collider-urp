@@ -8,14 +8,22 @@ public partial class CollisionDebugMode
     static readonly Color NormalColor = new Color(0.3f, 0.7f, 1f, 1f);
     static readonly Color SphereColor = new Color(1f, 1f, 1f, 1f);
     static readonly Color ContactFaceColor = new Color(1f, 0.92f, 0.16f, 0.42f);
+    static readonly Color[] VoxelHitColors =
+    {
+        new Color(1f, 0.12f, 0.1f, 1f),
+        new Color(1f, 0.5f, 0.05f, 1f),
+        new Color(1f, 0.92f, 0.12f, 1f),
+        new Color(0.12f, 0.82f, 0.2f, 1f),
+        new Color(0.15f, 0.42f, 1f, 1f),
+        new Color(0.28f, 0.18f, 0.72f, 1f),
+        new Color(0.72f, 0.18f, 0.88f, 1f)
+    };
     static readonly int[] FaceTriangles = { 0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2 };
 
     readonly Dictionary<ContactKey, LiveContact> liveContacts = new Dictionary<ContactKey, LiveContact>();
     readonly List<ContactKey> liveOrder = new List<ContactKey>();
     readonly Dictionary<ContactKey, KeptCollider> keptHits = new Dictionary<ContactKey, KeptCollider>();
     readonly List<ContactKey> keptOrder = new List<ContactKey>();
-    readonly List<Vector3> keptGizmoVertices = new List<Vector3>(64);
-    readonly List<int> keptGizmoTriangles = new List<int>(96);
     readonly List<Vector3> meshVertices = new List<Vector3>(256);
     readonly List<Color> meshColors = new List<Color>(256);
     readonly List<Vector3> faceVertices = new List<Vector3>(64);
@@ -50,6 +58,8 @@ public partial class CollisionDebugMode
         public float separation;
         public string kindName;
         public BoxFaceInfo face;
+        public Color sequenceColor;
+        public bool usesSequence;
         public bool logged;
         public int loggedAxis;
         public int loggedSign;
@@ -59,6 +69,8 @@ public partial class CollisionDebugMode
     sealed class KeptCollider
     {
         public BoxCollider box;
+        public Color sequenceColor;
+        public bool usesSequence;
         public readonly List<BoxFaceInfo> faces = new List<BoxFaceInfo>(2);
     }
 
@@ -106,8 +118,11 @@ public partial class CollisionDebugMode
         if (!liveContacts.TryGetValue(id, out LiveContact live))
         {
             live = new LiveContact();
+            live.sequenceColor = AssignHitSequenceColor(box);
+            live.usesSequence = PolicyFor(box).voxel;
             liveContacts.Add(id, live);
             liveOrder.Add(id);
+            RememberKeptColor(box, live.sequenceColor, live.usesSequence);
         }
 
         ContactPoint contact = resolved.contact;
@@ -126,7 +141,12 @@ public partial class CollisionDebugMode
         live.separation = resolved.hasContact ? contact.separation : 0f;
         live.kindName = KindNameOf(box);
         live.face = ClassifyFace(box, live.point, live.normal);
-        RememberHit(box, live.face);
+        if (hitCollider == box)
+        {
+            hitSequenceColor = live.sequenceColor;
+            hitFace = live.face;
+        }
+        RememberHit(box, live.face, live.sequenceColor, live.usesSequence);
         if (!live.logged || live.loggedAxis != live.face.axis || live.loggedSign != live.face.sign || live.loggedAmbiguous != live.face.ambiguous)
         {
             live.logged = true;
@@ -192,6 +212,63 @@ public partial class CollisionDebugMode
     {
         keptHits.Clear();
         keptOrder.Clear();
+        nextHitColorIndex = 0;
+    }
+
+    Color AssignHitSequenceColor(BoxCollider box)
+    {
+        if (!PolicyFor(box).voxel)
+            return LiveColor;
+
+        Color color = VoxelHitColors[nextHitColorIndex % VoxelHitColors.Length];
+        nextHitColorIndex++;
+        return color;
+    }
+
+    void RememberKeptColor(BoxCollider box, Color color, bool usesSequence)
+    {
+        if (!keepHitCollidersVisible || box == null)
+            return;
+
+        ContactKey id = new ContactKey(box);
+        if (!keptHits.TryGetValue(id, out KeptCollider kept))
+            return;
+
+        kept.sequenceColor = color;
+        kept.usesSequence = usesSequence;
+    }
+
+    static Color FaceTint(Color color)
+    {
+        return new Color(color.r, color.g, color.b, 0.45f);
+    }
+
+    Color LiveWireColor(LiveContact live)
+    {
+        if (live != null && live.usesSequence)
+            return live.sequenceColor;
+        return LiveColor;
+    }
+
+    Color LiveFaceColor(LiveContact live)
+    {
+        if (live != null && live.usesSequence)
+            return FaceTint(live.sequenceColor);
+        return ContactFaceColor;
+    }
+
+    Color KeptWireColor(KeptCollider kept)
+    {
+        if (kept != null && kept.usesSequence)
+            return kept.sequenceColor;
+        return LiveColor;
+    }
+
+    Color KeptFaceColor(KeptCollider kept)
+    {
+        if (kept != null && kept.usesSequence)
+            return FaceTint(kept.sequenceColor);
+        return ContactFaceColor;
     }
 
     void DrawLiveContactGizmos()
@@ -221,7 +298,7 @@ public partial class CollisionDebugMode
         if (!IsKept(live.box) && policy.body)
         {
             DrawContactFaceGizmo(live);
-            Gizmos.color = LiveColor;
+            Gizmos.color = LiveWireColor(live);
             DrawWire(live.box);
         }
         Gizmos.matrix = Matrix4x4.identity;
@@ -275,7 +352,11 @@ public partial class CollisionDebugMode
 
         AppendVoxelHitMarkers();
         if (ShouldDrawHit && hitCollider != null && !IsLiveContact(hitCollider) && PolicyFor(hitCollider).body)
-            AppendBoxLines(hitCollider, HighlightColor);
+        {
+            AppendBoxLines(hitCollider, LastHitWireColor());
+            if (PolicyFor(hitCollider).voxel && hitFace.valid)
+                AppendFaceQuad(hitCollider, hitFace, FaceTint(LastHitWireColor()));
+        }
 
         if (isolateCurrentContact && LiveContactCount > 0)
         {
@@ -317,7 +398,6 @@ public partial class CollisionDebugMode
             indices[i] = i;
         contactMesh.SetIndices(indices, MeshTopology.Lines, 0);
         hitLineMaterial.SetColor("_Color", Color.white);
-        hitLineMaterial.renderQueue = 4001;
         Graphics.DrawMesh(contactMesh, Matrix4x4.identity, hitLineMaterial, 0);
     }
 
@@ -326,7 +406,7 @@ public partial class CollisionDebugMode
         VoxelDrawPolicy policy = PolicyFor(live.box);
         if (!IsKept(live.box) && policy.body)
         {
-            AppendBoxLines(live.box, LiveColor);
+            AppendBoxLines(live.box, LiveWireColor(live));
             AppendContactFace(live);
         }
         float marker = MarkerSize(live);
@@ -366,10 +446,10 @@ public partial class CollisionDebugMode
     {
         if (live == null)
             return;
-        AppendFaceQuad(live.box, live.face);
+        AppendFaceQuad(live.box, live.face, LiveFaceColor(live));
     }
 
-    void AppendFaceQuad(BoxCollider box, BoxFaceInfo face)
+    void AppendFaceQuad(BoxCollider box, BoxFaceInfo face, Color color)
     {
         if (box == null || !face.valid || !TryFaceCorners(box, face, out Vector3 a, out Vector3 b, out Vector3 c, out Vector3 d))
             return;
@@ -379,15 +459,15 @@ public partial class CollisionDebugMode
         faceVertices.Add(b);
         faceVertices.Add(c);
         faceVertices.Add(d);
-        faceColors.Add(ContactFaceColor);
-        faceColors.Add(ContactFaceColor);
-        faceColors.Add(ContactFaceColor);
-        faceColors.Add(ContactFaceColor);
+        faceColors.Add(color);
+        faceColors.Add(color);
+        faceColors.Add(color);
+        faceColors.Add(color);
         for (int i = 0; i < FaceTriangles.Length; i++)
             faceTriangles.Add(start + FaceTriangles[i]);
     }
 
-    void RememberHit(BoxCollider box, BoxFaceInfo face)
+    void RememberHit(BoxCollider box, BoxFaceInfo face, Color color, bool usesSequence)
     {
         if (!keepHitCollidersVisible || box == null)
             return;
@@ -397,6 +477,8 @@ public partial class CollisionDebugMode
         {
             kept = new KeptCollider();
             kept.box = box;
+            kept.sequenceColor = color;
+            kept.usesSequence = usesSequence;
             keptHits.Add(id, kept);
             keptOrder.Add(id);
         }
@@ -436,9 +518,9 @@ public partial class CollisionDebugMode
 
             if (PolicyFor(kept.box).body)
             {
-                AppendBoxLines(kept.box, LiveColor);
+                AppendBoxLines(kept.box, KeptWireColor(kept));
                 for (int faceIndex = 0; faceIndex < kept.faces.Count; faceIndex++)
-                    AppendFaceQuad(kept.box, kept.faces[faceIndex]);
+                    AppendFaceQuad(kept.box, kept.faces[faceIndex], KeptFaceColor(kept));
             }
         }
     }
@@ -448,8 +530,6 @@ public partial class CollisionDebugMode
         if (!keepHitCollidersVisible || keptOrder.Count == 0)
             return;
 
-        keptGizmoVertices.Clear();
-        keptGizmoTriangles.Clear();
         for (int i = keptOrder.Count - 1; i >= 0; i--)
         {
             ContactKey id = keptOrder[i];
@@ -462,49 +542,32 @@ public partial class CollisionDebugMode
 
             if (PolicyFor(kept.box).body)
             {
-                Gizmos.color = LiveColor;
+                Gizmos.color = KeptWireColor(kept);
                 DrawWire(kept.box);
+                Gizmos.color = KeptFaceColor(kept);
                 for (int faceIndex = 0; faceIndex < kept.faces.Count; faceIndex++)
-                    AppendKeptGizmoFace(kept.box, kept.faces[faceIndex]);
+                    DrawFaceGizmo(kept.box, kept.faces[faceIndex], KeptFaceColor(kept));
             }
         }
-
-        Gizmos.matrix = Matrix4x4.identity;
-        if (keptGizmoVertices.Count < 4)
-            return;
-
-        if (gizmoFaceMesh == null)
-        {
-            gizmoFaceMesh = new Mesh();
-            gizmoFaceMesh.name = "CollisionDebugFaceGizmo";
-            gizmoFaceMesh.hideFlags = HideFlags.HideAndDontSave;
-        }
-
-        gizmoFaceMesh.Clear();
-        gizmoFaceMesh.SetVertices(keptGizmoVertices);
-        gizmoFaceMesh.SetTriangles(keptGizmoTriangles, 0);
-        gizmoFaceMesh.RecalculateBounds();
-        Gizmos.color = ContactFaceColor;
-        Gizmos.DrawMesh(gizmoFaceMesh);
-    }
-
-    void AppendKeptGizmoFace(BoxCollider box, BoxFaceInfo face)
-    {
-        if (!face.valid || !TryFaceCorners(box, face, out Vector3 a, out Vector3 b, out Vector3 c, out Vector3 d))
-            return;
-
-        int start = keptGizmoVertices.Count;
-        keptGizmoVertices.Add(a);
-        keptGizmoVertices.Add(b);
-        keptGizmoVertices.Add(c);
-        keptGizmoVertices.Add(d);
-        for (int i = 0; i < FaceTriangles.Length; i++)
-            keptGizmoTriangles.Add(start + FaceTriangles[i]);
     }
 
     void DrawContactFaceGizmo(LiveContact live)
     {
-        if (live == null || !live.face.valid || !TryFaceCorners(live.box, live.face, out Vector3 a, out Vector3 b, out Vector3 c, out Vector3 d))
+        if (live == null)
+            return;
+        DrawFaceGizmo(live.box, live.face, LiveFaceColor(live));
+    }
+
+    void DrawStoredHitFaceGizmo()
+    {
+        if (hitCollider == null || !hitFace.valid)
+            return;
+        DrawFaceGizmo(hitCollider, hitFace, FaceTint(LastHitWireColor()));
+    }
+
+    void DrawFaceGizmo(BoxCollider box, BoxFaceInfo face, Color color)
+    {
+        if (box == null || !face.valid || !TryFaceCorners(box, face, out Vector3 a, out Vector3 b, out Vector3 c, out Vector3 d))
             return;
 
         if (gizmoFaceMesh == null)
@@ -523,7 +586,7 @@ public partial class CollisionDebugMode
         gizmoFaceMesh.SetTriangles(FaceTriangles, 0);
         gizmoFaceMesh.RecalculateBounds();
         Gizmos.matrix = Matrix4x4.identity;
-        Gizmos.color = ContactFaceColor;
+        Gizmos.color = color;
         Gizmos.DrawMesh(gizmoFaceMesh);
     }
 
@@ -613,7 +676,6 @@ public partial class CollisionDebugMode
 
         faceMaterial = new Material(hitLineMaterial.shader);
         faceMaterial.hideFlags = HideFlags.HideAndDontSave;
-        faceMaterial.renderQueue = 4000;
         faceMaterial.SetColor("_Color", Color.white);
     }
 
