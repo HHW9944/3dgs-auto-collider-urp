@@ -168,7 +168,8 @@ namespace GsPhysicsToolkit.Physics
             Vector3Int gridSize,
             int densityThreshold,
             SurfaceColliderSettings settings,
-            Transform parent)
+            Transform parent,
+            bool coverEmptyFromNeighbor = false)
         {
             Stopwatch watch = Stopwatch.StartNew();
             SurfaceBuildReport report = new SurfaceBuildReport { voxelSize = voxelSize };
@@ -384,7 +385,6 @@ namespace GsPhysicsToolkit.Physics
                     out NeighborReject neighborReason))
                 {
                     neighborRejects[flat] = (byte)neighborReason;
-                    failedPoints[flat] = null;
                     continue;
                 }
 
@@ -392,6 +392,9 @@ namespace GsPhysicsToolkit.Physics
                 state[flat] = NeighborSuccess;
                 failedPoints[flat] = null;
             }
+
+            if (coverEmptyFromNeighbor)
+                CoverEmptySurfacesFromNeighbor(state, failedPoints, planes, outward, neighborParent, min, voxelSize, maxThicknessRatio, padding, width, height, depth);
 
             for (int flat = 0; flat < cellCount; flat++)
             {
@@ -440,6 +443,178 @@ namespace GsPhysicsToolkit.Physics
             watch.Stop();
             report.cpuMilliseconds = watch.ElapsedMilliseconds;
             return report;
+        }
+
+        public static bool HasExposedCell(uint[] counts, Vector3Int gridSize, int threshold)
+        {
+            if (counts == null || threshold <= 0)
+                return false;
+
+            int width = gridSize.x;
+            int height = gridSize.y;
+            int depth = gridSize.z;
+            int cellCount = width * height * depth;
+            if (width < 1 || height < 1 || depth < 1 || counts.Length < cellCount)
+                return false;
+
+            for (int z = 0; z < depth; z++)
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        int flat = x + width * (y + height * z);
+                        if (counts[flat] < (uint)threshold)
+                            continue;
+
+                        Vector3 openDirection = Vector3.zero;
+                        if (IsExposed(counts, width, height, depth, x, y, z, threshold, ref openDirection))
+                            return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        static void CoverEmptySurfacesFromNeighbor(
+            byte[] state,
+            List<Vector3>[] failedPoints,
+            PlaneSlot[] planes,
+            Vector3[] outward,
+            Transform neighborParent,
+            Vector3 min,
+            float voxelSize,
+            float maxThicknessRatio,
+            float padding,
+            int width,
+            int height,
+            int depth)
+        {
+            int cellCount = width * height * depth;
+            for (int flat = 0; flat < cellCount; flat++)
+            {
+                if (state[flat] != SurfaceFail)
+                    continue;
+                List<Vector3> points = failedPoints[flat];
+                if (points != null && points.Count >= 6)
+                    continue;
+
+                int z = flat / (width * height);
+                int remainder = flat % (width * height);
+                int y = remainder / width;
+                int x = remainder % width;
+                if (!TryCoverEmptyFromNeighbor(
+                    planes,
+                    outward[flat],
+                    min,
+                    voxelSize,
+                    maxThicknessRatio,
+                    padding,
+                    width,
+                    height,
+                    depth,
+                    x,
+                    y,
+                    z,
+                    out Vector3 center,
+                    out Quaternion rotation,
+                    out Vector3 size))
+                    continue;
+
+                CreateNeighborBox(neighborParent, x, y, z, center, rotation, size);
+                state[flat] = NeighborSuccess;
+            }
+        }
+
+        static bool TryCoverEmptyFromNeighbor(
+            PlaneSlot[] planes,
+            Vector3 openDirection,
+            Vector3 min,
+            float voxelSize,
+            float maxThicknessRatio,
+            float padding,
+            int width,
+            int height,
+            int depth,
+            int x,
+            int y,
+            int z,
+            out Vector3 center,
+            out Quaternion rotation,
+            out Vector3 size)
+        {
+            center = Vector3.zero;
+            rotation = Quaternion.identity;
+            size = Vector3.zero;
+            Vector3 open = openDirection.sqrMagnitude > 1e-6f ? openDirection.normalized : Vector3.up;
+            int bestFlat = -1;
+            float bestAlign = -1f;
+            ConsiderNeighborPlane(planes, width, height, depth, x - 1, y, z, open, ref bestFlat, ref bestAlign);
+            ConsiderNeighborPlane(planes, width, height, depth, x + 1, y, z, open, ref bestFlat, ref bestAlign);
+            ConsiderNeighborPlane(planes, width, height, depth, x, y - 1, z, open, ref bestFlat, ref bestAlign);
+            ConsiderNeighborPlane(planes, width, height, depth, x, y + 1, z, open, ref bestFlat, ref bestAlign);
+            ConsiderNeighborPlane(planes, width, height, depth, x, y, z - 1, open, ref bestFlat, ref bestAlign);
+            ConsiderNeighborPlane(planes, width, height, depth, x, y, z + 1, open, ref bestFlat, ref bestAlign);
+            if (bestFlat < 0)
+                return false;
+
+            PlaneSlot plane = planes[bestFlat];
+            Vector3 normal = plane.normal.normalized;
+            Vector3 tangent = plane.tangent - normal * Vector3.Dot(plane.tangent, normal);
+            if (tangent.sqrMagnitude < 1e-8f)
+                return false;
+            tangent.Normalize();
+            if (Vector3.Dot(normal, open) < 0f)
+            {
+                normal = -normal;
+                tangent = -tangent;
+            }
+
+            Vector3 bitangent = Vector3.Cross(tangent, normal);
+            if (bitangent.sqrMagnitude < 1e-8f)
+                return false;
+            bitangent.Normalize();
+            tangent = Vector3.Cross(normal, bitangent).normalized;
+
+            center = min + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f) * voxelSize;
+            float thickness = Mathf.Clamp(plane.halfThickness * 2f, 0.02f, Mathf.Max(voxelSize * maxThicknessRatio, 0.02f));
+            size = new Vector3(voxelSize, thickness, voxelSize) + Vector3.one * (padding * 2f);
+
+            Matrix4x4 basis = Matrix4x4.identity;
+            basis.SetColumn(0, new Vector4(tangent.x, tangent.y, tangent.z, 0f));
+            basis.SetColumn(1, new Vector4(normal.x, normal.y, normal.z, 0f));
+            basis.SetColumn(2, new Vector4(bitangent.x, bitangent.y, bitangent.z, 0f));
+            rotation = basis.rotation;
+            return true;
+        }
+
+        static void ConsiderNeighborPlane(
+            PlaneSlot[] planes,
+            int width,
+            int height,
+            int depth,
+            int x,
+            int y,
+            int z,
+            Vector3 open,
+            ref int bestFlat,
+            ref float bestAlign)
+        {
+            if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth)
+                return;
+
+            int flat = x + width * (y + height * z);
+            PlaneSlot plane = planes[flat];
+            if (!plane.valid || plane.normal.sqrMagnitude < 1e-8f)
+                return;
+
+            float align = Mathf.Abs(Vector3.Dot(plane.normal.normalized, open));
+            if (align <= bestAlign)
+                return;
+
+            bestAlign = align;
+            bestFlat = flat;
         }
 
         static bool IsExposed(uint[] counts, int width, int height, int depth, int x, int y, int z, int threshold, ref Vector3 openDirection)

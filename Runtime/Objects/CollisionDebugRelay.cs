@@ -8,7 +8,7 @@ public sealed class CollisionDebugRelay : MonoBehaviour
     public void Bind(CollisionDebugMode mode)
     {
         owner = mode;
-        hideFlags = HideFlags.HideAndDontSave;
+        hideFlags = HideFlags.HideInInspector;
     }
 
     void OnCollisionEnter(Collision collision)
@@ -16,19 +16,26 @@ public sealed class CollisionDebugRelay : MonoBehaviour
         if (owner == null)
             return;
 
-        owner.ReportBallCollision(collision);
-        owner.NoteCollision(GetComponent<Rigidbody>(), collision, false);
+        owner.HandleCollisionEnter(TrackedBody(), collision);
     }
 
     void OnCollisionStay(Collision collision)
     {
         if (owner != null)
-            owner.NoteCollision(GetComponent<Rigidbody>(), collision, false);
+            owner.NoteCollision(TrackedBody(), collision, false);
     }
 
     void OnCollisionExit(Collision collision)
     {
         if (owner != null)
-            owner.NoteCollision(GetComponent<Rigidbody>(), collision, true);
+            owner.NoteCollision(TrackedBody(), collision, true);
+    }
+
+    Rigidbody TrackedBody()
+    {
+        Rigidbody body = GetComponent<Rigidbody>();
+        if (body == null)
+            body = GetComponentInParent<Rigidbody>();
+        return body;
     }
 }

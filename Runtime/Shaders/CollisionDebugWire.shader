@@ -7,11 +7,12 @@ Shader "Hidden/GsPhysicsToolkit/CollisionDebugWire"
 
     SubShader
     {
-        Tags { "Queue"="Overlay" "RenderType"="Transparent" }
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
         Pass
         {
-            ZTest Always
+            ZTest LEqual
             ZWrite Off
+            Offset -1, -1
             Cull Off
             Blend SrcAlpha OneMinusSrcAlpha
 
