@@ -5,6 +5,7 @@ using UnityEngine;
 using UnityEngine.Serialization;
 
 [DisallowMultipleComponent]
+[DefaultExecutionOrder(-2000)]
 [AddComponentMenu("3DGS/Collision Debug Mode")]
 public partial class CollisionDebugMode : MonoBehaviour
 {
@@ -225,7 +226,7 @@ public partial class CollisionDebugMode : MonoBehaviour
         if (hitObjectName != null && hitCollider == null)
             ClearHitRecord();
 
-        RefreshTargetRelay();
+        RefreshTracking();
         ApplyDebugPause();
 
         if (showInGameView && ShouldDrawHit && !keepHitCollidersVisible && PolicyFor(hitCollider).body)
@@ -234,10 +235,10 @@ public partial class CollisionDebugMode : MonoBehaviour
 
     void FixedUpdate()
     {
-        if (!enableCollisionDebugMode || !Application.isPlaying || targetRigidbody != null)
+        if (!enableCollisionDebugMode || !Application.isPlaying)
             return;
 
-        AttachSpawnedRigidbodies();
+        RefreshTracking();
     }
 
     void LateUpdate()
@@ -248,9 +249,7 @@ public partial class CollisionDebugMode : MonoBehaviour
             return;
         }
 
-        if (targetRigidbody == null)
-            AttachSpawnedRigidbodies();
-
+        RefreshTracking();
         UpdateHitLines();
         DrawGameContactMesh();
     }
@@ -313,7 +312,13 @@ public partial class CollisionDebugMode : MonoBehaviour
         debugActive = true;
         boundTarget = null;
         HookContacts();
-        RefreshTargetRelay();
+        RefreshTracking();
+        Debug.Log(
+            "[CollisionDebug] 활성화. Target "
+            + (UsableTarget() != null ? UsableTarget().name : targetRigidbody != null ? targetRigidbody.name + " (씬 인스턴스 아님, 자동 추적)" : "자동 추적")
+            + ", ContactEvent 구독=" + contactsHooked
+            + ", Show In Game View=" + showInGameView,
+            this);
     }
 
     void DeactivateDebug()
@@ -381,8 +386,9 @@ public partial class CollisionDebugMode : MonoBehaviour
     {
         if (body == null || IsEnvironmentPiece(body))
             return false;
-        if (targetRigidbody != null)
-            return body == targetRigidbody;
+        Rigidbody target = UsableTarget();
+        if (target != null)
+            return body == target;
         return true;
     }
 
@@ -393,12 +399,12 @@ public partial class CollisionDebugMode : MonoBehaviour
         if ((first != null && first.isTrigger) || (second != null && second.isTrigger))
             return;
 
-        BoxCollider box = ActiveToolkitBox(first);
+        BoxCollider box = FindToolkitBox(first);
         Collider counterpart = second;
         Rigidbody hitter = bodyB;
         if (box == null)
         {
-            box = ActiveToolkitBox(second);
+            box = FindToolkitBox(second);
             counterpart = first;
             hitter = bodyA;
         }
@@ -440,17 +446,44 @@ public partial class CollisionDebugMode : MonoBehaviour
             LogCollisionEnter(hitter, box, counterpart, point, normal, "ContactEvent", true, "기록 성공");
     }
 
-    void RefreshTargetRelay()
+    Rigidbody UsableTarget()
     {
-        if (!Application.isPlaying || !enableCollisionDebugMode || targetRigidbody == null)
+        if (targetRigidbody == null)
+            return null;
+        if (!targetRigidbody.gameObject.scene.IsValid() || !targetRigidbody.gameObject.scene.isLoaded)
+            return null;
+        return targetRigidbody;
+    }
+
+    void RefreshTracking()
+    {
+        if (!Application.isPlaying || !enableCollisionDebugMode)
             return;
 
-        if (targetRigidbody == boundTarget && HasLiveRelay())
-            return;
+        Rigidbody target = UsableTarget();
+        if (target != null)
+        {
+            if (target != boundTarget)
+            {
+                RemoveRelays();
+                loggedTrackedBody = false;
+                boundTarget = target;
+            }
 
-        RemoveRelays();
-        boundTarget = targetRigidbody;
-        TrackBody(targetRigidbody);
+            TrackBody(target);
+            return;
+        }
+
+        if (targetRigidbody != null && !warnedNonSceneTarget)
+        {
+            warnedNonSceneTarget = true;
+            Debug.LogWarning(
+                "[CollisionDebug] Target Rigidbody가 씬 인스턴스가 아닙니다. 런타임에 나타난 Rigidbody를 자동 추적합니다: " + targetRigidbody.name,
+                targetRigidbody);
+        }
+
+        boundTarget = null;
+        AttachSpawnedRigidbodies();
     }
 
     void AttachSpawnedRigidbodies()
@@ -611,7 +644,12 @@ public partial class CollisionDebugMode : MonoBehaviour
         {
             CollisionDebugRelay relay = relays[i];
             if (relay != null)
-                DestroyOwned(relay);
+            {
+                if (Application.isPlaying)
+                    Destroy(relay);
+                else
+                    DestroyImmediate(relay);
+            }
         }
 
         relays.Clear();
@@ -838,7 +876,7 @@ public partial class CollisionDebugMode : MonoBehaviour
 
     void UpdateHitLines()
     {
-        if (keepHitCollidersVisible || !showInGameView || !ShouldDrawHit || !PolicyFor(hitCollider).body)
+        if (keepHitCollidersVisible || !showInGameView || !ShouldDrawHit || IsLiveContact(hitCollider) || !PolicyFor(hitCollider).body)
         {
             HideHitLines();
             return;
@@ -985,6 +1023,10 @@ public partial class CollisionDebugMode : MonoBehaviour
 #endif
         ConsiderCollisionCollider(collision.collider, receiver, collision, false);
         ConsiderCollisionCollider(receiver, collision.collider, collision, true);
+        ConsiderGameObject(collision.gameObject, receiver, collision, false);
+#if UNITY_6000_0_OR_NEWER
+        ConsiderGameObject(collision.thisGameObject, collision.collider, collision, true);
+#endif
 
         for (int i = 0; i < collision.contactCount; i++)
         {
@@ -1003,9 +1045,25 @@ public partial class CollisionDebugMode : MonoBehaviour
         return resolvedContacts.Count;
     }
 
+    void ConsiderGameObject(GameObject go, Collider counterpart, Collision collision, bool callbackOnBox)
+    {
+        if (go == null)
+            return;
+
+        Collider collider = go.GetComponent<Collider>();
+        if (collider == null)
+        {
+            VoxelBoxPart part = go.GetComponent<VoxelBoxPart>();
+            if (part != null)
+                collider = part.GetComponent<BoxCollider>();
+        }
+
+        ConsiderCollisionCollider(collider, counterpart, collision, callbackOnBox);
+    }
+
     void ConsiderCollisionCollider(Collider candidate, Collider counterpart, Collision collision, bool callbackOnBox)
     {
-        BoxCollider box = ActiveToolkitBox(candidate);
+        BoxCollider box = FindToolkitBox(candidate);
         if (box == null || IndexOfResolved(box) >= 0)
             return;
 
@@ -1061,8 +1119,8 @@ public partial class CollisionDebugMode : MonoBehaviour
 
     bool TryPickBox(ContactPoint candidate, out BoxCollider box, out bool callbackOnBox)
     {
-        BoxCollider own = ActiveToolkitBox(candidate.thisCollider);
-        BoxCollider other = ActiveToolkitBox(candidate.otherCollider);
+        BoxCollider own = FindToolkitBox(candidate.thisCollider);
+        BoxCollider other = FindToolkitBox(candidate.otherCollider);
         if (own != null)
         {
             box = own;
@@ -1082,12 +1140,21 @@ public partial class CollisionDebugMode : MonoBehaviour
         return false;
     }
 
-    BoxCollider ActiveToolkitBox(Collider collider)
+    BoxCollider FindToolkitBox(Collider collider)
     {
-        BoxCollider box = collider as BoxCollider;
+        if (collider == null)
+            return null;
+
+        VoxelBoxPart part = collider.GetComponent<VoxelBoxPart>();
+        if (part == null)
+            part = collider.GetComponentInParent<VoxelBoxPart>();
+
+        BoxCollider box = part != null ? part.GetComponent<BoxCollider>() : collider as BoxCollider;
+        if (box == null)
+            box = collider.GetComponentInParent<BoxCollider>();
         if (box == null || !box.enabled || !box.gameObject.activeInHierarchy)
             return null;
-        if (!BelongsToToolkit(box))
+        if (part == null && !BelongsToToolkit(box))
             return null;
         return box;
     }
@@ -1122,9 +1189,9 @@ public partial class CollisionDebugMode : MonoBehaviour
         Collider receiver = null;
 #endif
         Collider struck = collision.collider;
-        BoxCollider box = ActiveToolkitBox(struck);
+        BoxCollider box = FindToolkitBox(struck);
         if (box == null)
-            box = ActiveToolkitBox(receiver);
+            box = FindToolkitBox(receiver);
         if (box == null && resolvedContacts != null && resolvedContacts.Count > 0)
             box = resolvedContacts[0].box;
 
@@ -1307,12 +1374,11 @@ public partial class CollisionDebugMode : MonoBehaviour
             return "상대 Collider가 없습니다.";
         if (!other.enabled || !other.gameObject.activeInHierarchy)
             return "상대 Collider가 비활성입니다.";
-        BoxCollider box = other as BoxCollider;
-        if (box == null)
-            return "상대가 활성 BoxCollider가 아닙니다.";
-        if (!BelongsToToolkit(box))
-            return "GeneratedColliders 소속 BoxCollider가 아닙니다.";
-        return "활성 툴킷 BoxCollider를 접촉점에서 찾지 못했습니다.";
+        if (FindToolkitBox(other) != null)
+            return "툴킷 BoxCollider는 찾았지만 접촉 기록에 넣지 못했습니다.";
+        if (other.GetComponentInParent<VoxelBoxPart>() == null && other.GetComponentInParent<ColliderShapeMarker>() == null)
+            return "상대가 GeneratedColliders의 Voxel BoxCollider가 아닙니다. 종류=" + other.GetType().Name;
+        return "상대 Collider에서 활성 BoxCollider를 찾지 못했습니다.";
     }
 
     static int RuntimeId(Object target)

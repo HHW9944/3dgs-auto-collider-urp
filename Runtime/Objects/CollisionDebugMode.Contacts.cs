@@ -274,6 +274,8 @@ public partial class CollisionDebugMode
             AppendKeptHits();
 
         AppendVoxelHitMarkers();
+        if (ShouldDrawHit && hitCollider != null && !IsLiveContact(hitCollider) && PolicyFor(hitCollider).body)
+            AppendBoxLines(hitCollider, HighlightColor);
 
         if (isolateCurrentContact && LiveContactCount > 0)
         {

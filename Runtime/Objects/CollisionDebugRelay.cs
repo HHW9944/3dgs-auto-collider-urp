@@ -8,7 +8,7 @@ public sealed class CollisionDebugRelay : MonoBehaviour
     public void Bind(CollisionDebugMode mode)
     {
         owner = mode;
-        hideFlags = HideFlags.HideAndDontSave;
+        hideFlags = HideFlags.HideInInspector;
     }
 
     void OnCollisionEnter(Collision collision)

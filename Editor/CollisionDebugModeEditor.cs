@@ -5,7 +5,7 @@ using UnityEngine;
 [CustomEditor(typeof(CollisionDebugMode))]
 public class CollisionDebugModeEditor : UnityEditor.Editor
 {
-    static readonly Color SelectedEditableColor = new Color(0.25f, 0.85f, 1f, 1f);
+    static readonly Color SelectedEditableColor = new Color(1f, 0.92f, 0.16f, 1f);
     static GUIStyle labelStyle;
 
     [DrawGizmo(GizmoType.Selected | GizmoType.NonSelected | GizmoType.Active)]
@@ -50,11 +50,22 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
 
             Gizmos.matrix = box.transform.localToWorldMatrix;
             Gizmos.DrawWireCube(box.center, box.size);
+            Gizmos.matrix = Matrix4x4.identity;
+            Vector3 world = box.transform.TransformPoint(box.center);
+            Vector3 axisX = box.transform.TransformVector(new Vector3(box.size.x * 0.5f, 0f, 0f));
+            Vector3 axisY = box.transform.TransformVector(new Vector3(0f, box.size.y * 0.5f, 0f));
+            Vector3 axisZ = box.transform.TransformVector(new Vector3(0f, 0f, box.size.z * 0.5f));
+            Gizmos.color = new Color(0.95f, 0.2f, 0.2f, 1f);
+            Gizmos.DrawLine(world, world + axisX);
+            Gizmos.color = new Color(0.2f, 0.9f, 0.25f, 1f);
+            Gizmos.DrawLine(world, world + axisY);
+            Gizmos.color = new Color(0.25f, 0.45f, 1f, 1f);
+            Gizmos.DrawLine(world, world + axisZ);
+            Gizmos.color = SelectedEditableColor;
             if (!mode.showVoxelColliderInformation)
                 continue;
 
             EnsureLabelStyle();
-            Vector3 world = box.transform.TransformPoint(box.center);
             Handles.Label(
                 world,
                 box.name + "\nVoxelMerged\nworld " + world.ToString("F3") + "\ncenter " + box.center.ToString("F3") + "\nsize " + box.size.ToString("F3"),
@@ -120,7 +131,7 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
         EditorGUILayout.PropertyField(serializedObject.FindProperty("debugPause"), new GUIContent("Debug Pause"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("physicsObject"));
         EditorGUILayout.HelpBox(
-            "Target Rigidbody가 비어 있으면 Play 중에 나타난 Rigidbody를 자동으로 추적합니다. 지정하면 그 Rigidbody만 추적합니다. Show Only Last Hit Collider는 Cyan/Green/Orange 그룹만 숨기고, 충돌한 Voxel BoxCollider 표시는 유지합니다. Log Collision Diagnostics는 Relay 연결과 기록되지 않은 충돌 이유를 한 번씩만 출력합니다.",
+            "Target Rigidbody에는 씬에 있는 Rigidbody 인스턴스를 넣습니다. Prefab Asset이면 자동 추적으로 바꿉니다. 비어 있으면 Play 이후 Instantiate된 발사체를 포함해 추적합니다. Voxel BoxCollider에는 Relay를 붙이지 않습니다. Log Collision Diagnostics는 Enter마다 한 번만 출력합니다.",
             MessageType.None);
         EditorGUI.EndDisabledGroup();
 
