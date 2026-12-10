@@ -239,6 +239,11 @@ Investigate the feasibility of collider generation for large-scale PLY datasets 
 Extend surface estimation beyond Gaussian center positions by incorporating Gaussian scale, rotation, and opacity. This direction aims to improve the geometric fidelity of generated colliders, particularly around thin structures, curved surfaces, and irregular boundaries.
 
 ## 6. References & Acknowledgments
+본 프로젝트는 건국대학교 컴퓨터공학부 졸업프로젝트 결과물입니다. (2026, 졸업프로젝트2)
+
+- 허현우 (컴퓨터공학부 22학번)
+- 오수인 (컴퓨터공학부 19학번)
+- 김승연 (컴퓨터공학부 24학번)
 
 This project builds upon prior research in 3D Gaussian Splatting, publicly available scene datasets, and open-source Unity rendering tools. We acknowledge the following research papers, implementations, and data sources.
 
