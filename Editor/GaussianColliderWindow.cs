@@ -34,7 +34,7 @@ public class GaussianColliderWindow : EditorWindow
             else if (colliderMode == GaussianPhysicsObject.ColliderGenerationMode.VoxelCollision)
             {
                 EditorGUILayout.HelpBox(
-                    "Voxel Collision 모드는 루트 Transform을 바꾸지 않습니다. Inspector에서 Generate Voxels로 점유 복셀을 만든 뒤 Generate Colliders로 MeshCollider를 저장하세요.",
+                    "Voxel Collision 모드는 루트 Transform을 바꾸지 않습니다. Inspector에서 Generate Voxels 후 Generate Colliders를 사용합니다. 기본 출력은 MeshCollider이고, 상자 출력은 그때 고릅니다.",
                     MessageType.Info);
             }
             else

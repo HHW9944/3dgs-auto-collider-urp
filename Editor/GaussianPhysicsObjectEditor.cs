@@ -100,6 +100,45 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         return root;
     }
 
+    static string CurrentOutputLabel(GaussianPhysicsObject physicsObject)
+    {
+        if (VoxelBoxBuildSession.ActiveBoxCount(physicsObject) > 0)
+        {
+            GaussianPhysicsObject.VoxelColliderOutput active = physicsObject.voxelColliderActiveOutput;
+            if (active == GaussianPhysicsObject.VoxelColliderOutput.Mesh)
+                active = GaussianPhysicsObject.VoxelColliderOutput.MergedBoxes;
+            return OutputName(active);
+        }
+
+        if (VoxelBoxBuildSession.ActiveMeshCount(physicsObject) > 0)
+            return "MeshCollider (Optimized)";
+        if (VoxelBoxBuildSession.InactiveMeshCount(physicsObject) > 0)
+            return "MeshCollider (Optimized, 비활성)";
+        return "없음";
+    }
+
+    static string OutputName(GaussianPhysicsObject.VoxelColliderOutput output)
+    {
+        switch (output)
+        {
+            case GaussianPhysicsObject.VoxelColliderOutput.MergedBoxes:
+                return "Merged BoxCollider (Editable)";
+            case GaussianPhysicsObject.VoxelColliderOutput.IndividualBoxes:
+                return "Individual BoxCollider (Per Voxel)";
+            default:
+                return "MeshCollider (Optimized)";
+        }
+    }
+
+    static string MergeRatioLabel(int occupied, int colliders, bool boxOutput)
+    {
+        if (!boxOutput || occupied <= 0 || colliders <= 0)
+            return "해당 없음";
+        float ratio = (1f - colliders / (float)occupied) * 100f;
+        float each = occupied / (float)colliders;
+        return ratio.ToString("F1") + "% (" + each.ToString("F1") + " 복셀/상자)";
+    }
+
     void DrawVoxelCollisionInspector(GaussianPhysicsObject physicsObject)
     {
         serializedObject.Update();
@@ -112,32 +151,66 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelColliderPreview"), new GUIContent("Show Collider Preview"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("removeIsolatedVoxels"), new GUIContent("Remove Isolated Voxels"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("closeSmallGaps"), new GUIContent("Close Small Gaps"));
+        EditorGUILayout.PropertyField(
+            serializedObject.FindProperty("voxelColliderOutput"),
+            new GUIContent("Collider Output Type", "다음 Generate Colliders에 사용할 출력입니다. 바꾸는 것만으로 기존 Collider를 지우거나 다시 만들지 않습니다."));
+        EditorGUILayout.PropertyField(
+            serializedObject.FindProperty("voxelBoxMaxCount"),
+            new GUIContent("Max Box Collider Count", "BoxCollider 출력의 최대 개수입니다. 기본값은 100000입니다. 넘으면 생성하지 않으며 Voxel Size나 출력 방식은 바꾸지 않습니다."));
         serializedObject.ApplyModifiedProperties();
 
         EditorGUILayout.HelpBox(
-            "점유는 복셀 중심에서 opacity * exp(-0.5 * d^2)를 합산해 Voxel Opacity Threshold 이상인지로 결정합니다. 입력 개수와 관계없이 배치로 같은 격자에 누적한 뒤 한 번만 점유를 판정합니다. Generate Colliders는 선택한 후처리를 적용한 복사본으로 MeshCollider를 저장합니다. Voxel Size와 루트 Transform은 바꾸지 않습니다.",
+            "점유는 복셀 중심에서 opacity * exp(-0.5 * d^2)를 합산해 Voxel Opacity Threshold 이상인지로 결정합니다. 입력 개수와 관계없이 배치로 같은 격자에 누적한 뒤 한 번만 점유를 판정합니다. Generate Colliders는 그 후처리 복사본으로 아래 출력 형식을 만듭니다. 기본값은 MeshCollider입니다. Voxel Size와 루트 Transform은 바꾸지 않습니다.",
             MessageType.Info);
         bool voxelRunning = VoxelCollisionSession.IsRunning;
-        bool colliderRunning = VoxelColliderBuildSession.IsRunning;
-        bool running = voxelRunning || colliderRunning;
+        bool colliderRunning = VoxelColliderBuildSession.IsRunning && physicsObject.voxelColliderOutput == GaussianPhysicsObject.VoxelColliderOutput.Mesh;
+        bool boxRunning = VoxelBoxBuildSession.IsRunning;
+        bool running = voxelRunning || colliderRunning || boxRunning || VoxelColliderBuildSession.IsRunning;
         bool playing = Application.isPlaying;
+        EditorGUILayout.LabelField("현재 출력", CurrentOutputLabel(physicsObject));
         EditorGUILayout.LabelField("점유 복셀", physicsObject.gaussianVoxelOccupied.ToString());
         EditorGUILayout.LabelField("청크", physicsObject.gaussianVoxelChunkCount.ToString());
         EditorGUILayout.LabelField("노출면", physicsObject.gaussianVoxelExposedFaces.ToString());
         long shownBytes = voxelRunning ? VoxelCollisionSession.AllocatedBytes : physicsObject.gaussianVoxelAllocatedBytes;
         EditorGUILayout.LabelField("할당 메모리", (shownBytes / (1024f * 1024f)).ToString("F1") + " MB");
         EditorGUILayout.LabelField("전체 검사", (voxelRunning ? VoxelCollisionSession.TotalTests : physicsObject.gaussianVoxelTotalTests).ToString());
-        EditorGUILayout.LabelField("충돌 정점", (colliderRunning ? VoxelColliderBuildSession.PlannedVertices : physicsObject.voxelColliderVertices).ToString());
-        EditorGUILayout.LabelField("충돌 삼각형", (colliderRunning ? VoxelColliderBuildSession.PlannedTriangles : physicsObject.voxelColliderTriangles).ToString());
-        EditorGUILayout.LabelField("충돌 분할", (colliderRunning ? VoxelColliderBuildSession.PlannedParts : physicsObject.voxelColliderParts).ToString());
+        EditorGUILayout.LabelField("메시 정점", (colliderRunning ? VoxelColliderBuildSession.PlannedVertices : physicsObject.voxelColliderVertices).ToString());
+        EditorGUILayout.LabelField("메시 삼각형", (colliderRunning ? VoxelColliderBuildSession.PlannedTriangles : physicsObject.voxelColliderTriangles).ToString());
+        EditorGUILayout.LabelField("메시 분할", (colliderRunning ? VoxelColliderBuildSession.PlannedParts : physicsObject.voxelColliderParts).ToString());
         EditorGUILayout.LabelField("후처리 제거", physicsObject.voxelPostRemoved.ToString());
         EditorGUILayout.LabelField("후처리 추가", physicsObject.voxelPostAdded.ToString());
+        int occupiedBefore = boxRunning ? VoxelBoxBuildSession.Occupied : physicsObject.voxelBoxOccupied;
+        int expected = boxRunning ? VoxelBoxBuildSession.Planned : physicsObject.voxelBoxPlanned;
+        int created = boxRunning ? VoxelBoxBuildSession.Created : physicsObject.voxelBoxCreated;
+        if (!boxRunning && VoxelBoxBuildSession.ActiveBoxCount(physicsObject) == 0)
+        {
+            expected = colliderRunning ? VoxelColliderBuildSession.PlannedParts : physicsObject.voxelColliderParts;
+            created = physicsObject.voxelColliderParts;
+            occupiedBefore = 0;
+        }
+
+        EditorGUILayout.LabelField("예상 Collider", expected.ToString());
+        EditorGUILayout.LabelField("생성된 Collider", created.ToString());
+        EditorGUILayout.LabelField("병합 전 점유 복셀", occupiedBefore > 0 ? occupiedBefore.ToString() : "—");
+        EditorGUILayout.LabelField("병합률", MergeRatioLabel(occupiedBefore, expected, boxRunning || VoxelBoxBuildSession.ActiveBoxCount(physicsObject) > 0));
+        int inactiveMeshes = VoxelBoxBuildSession.InactiveMeshCount(physicsObject);
+        int inactiveBoxes = VoxelBoxBuildSession.InactiveBoxCount(physicsObject);
+        if (inactiveMeshes > 0)
+            EditorGUILayout.HelpBox("비활성 MeshCollider " + inactiveMeshes + "개가 남아 있습니다. Mesh Asset은 삭제하지 않았습니다.", MessageType.None);
+        if (inactiveBoxes > 0)
+            EditorGUILayout.HelpBox("비활성 BoxCollider " + inactiveBoxes + "개가 남아 있습니다. 자동으로 지우지 않습니다.", MessageType.None);
+        if (VoxelBoxBuildSession.HasManualEdits(physicsObject))
+            EditorGUILayout.HelpBox("수동으로 수정하거나 끈 BoxCollider가 있습니다. 다시 생성하려면 확인이 필요합니다.", MessageType.Warning);
         if (voxelRunning)
         {
             EditorGUILayout.LabelField("이번 배치 검사", VoxelCollisionSession.BatchTests.ToString());
             EditorGUI.ProgressBar(EditorGUILayout.GetControlRect(), VoxelCollisionSession.Progress, VoxelCollisionSession.Status);
         }
-        else if (colliderRunning)
+        else if (boxRunning)
+        {
+            EditorGUI.ProgressBar(EditorGUILayout.GetControlRect(), VoxelBoxBuildSession.Progress, VoxelBoxBuildSession.Status);
+        }
+        else if (colliderRunning || VoxelColliderBuildSession.IsRunning)
         {
             EditorGUI.ProgressBar(EditorGUILayout.GetControlRect(), VoxelColliderBuildSession.Progress, VoxelColliderBuildSession.Status);
         }
@@ -160,11 +233,29 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         EditorGUILayout.BeginHorizontal();
         EditorGUI.BeginDisabledGroup(!hasOccupancy);
         if (GUILayout.Button("Generate Colliders"))
+        {
+            if (physicsObject.voxelColliderOutput == GaussianPhysicsObject.VoxelColliderOutput.Mesh
+                && VoxelBoxBuildSession.ActiveBoxCount(physicsObject) > 0
+                && !EditorUtility.DisplayDialog(
+                    "Collider 출력",
+                    "켜져 있는 BoxCollider가 있습니다. MeshCollider 생성이 성공하면 상자는 끄기만 하고 지우지 않습니다. 수동 수정은 오브젝트에 남습니다. 계속할까요?",
+                    "계속",
+                    "취소"))
+                return;
             VoxelColliderBuildSession.Start(physicsObject);
+        }
         EditorGUI.EndDisabledGroup();
         if (GUILayout.Button("Clear Colliders"))
         {
+            if (VoxelBoxBuildSession.HasManualEdits(physicsObject)
+                && !EditorUtility.DisplayDialog(
+                    "Collider 출력",
+                    "수동으로 수정하거나 끈 BoxCollider도 지웁니다. 이 버튼은 기존처럼 이 오브젝트의 Mesh Asset도 지웁니다. 계속할까요?",
+                    "지우기",
+                    "취소"))
+                return;
             VoxelColliderBuildSession.Clear(physicsObject);
+            VoxelBoxBuildSession.ClearBoxes(physicsObject);
             SceneView.RepaintAll();
         }
         EditorGUILayout.EndHorizontal();
@@ -172,7 +263,9 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         EditorGUI.BeginDisabledGroup(!running);
         if (GUILayout.Button("Cancel"))
         {
-            if (colliderRunning)
+            if (VoxelBoxBuildSession.IsRunning)
+                VoxelBoxBuildSession.Cancel();
+            if (VoxelColliderBuildSession.IsRunning)
                 VoxelColliderBuildSession.Cancel();
             if (voxelRunning)
                 VoxelCollisionSession.Cancel();
@@ -193,8 +286,9 @@ public class GaussianPhysicsObjectEditor : UnityEditor.Editor
         bool meshOk = VoxelGreedyMesh.RunChecks(out string meshReport);
         bool batchOk = VoxelBatchPolicy.RunChecks(out string batchReport);
         bool postOk = VoxelOccupancyPost.RunChecks(out string postReport);
-        string report = meshReport + batchReport + postReport;
-        if (meshOk && batchOk && postOk)
+        bool boxOk = VoxelBoxMerge.RunChecks(out string boxReport);
+        string report = meshReport + batchReport + postReport + boxReport;
+        if (meshOk && batchOk && postOk && boxOk)
             Debug.Log("[VoxelCollider] 합성 메시 검증을 통과했습니다.\n" + report);
         else
             Debug.LogError("[VoxelCollider] 합성 메시 검증에 실패했습니다.\n" + report);

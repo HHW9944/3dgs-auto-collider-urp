@@ -59,6 +59,27 @@ public class GaussianPhysicsObject : MonoBehaviour
     [HideInInspector] public int voxelColliderVertices;
     [HideInInspector] public int voxelColliderTriangles;
     [HideInInspector] public int voxelColliderParts;
+
+    public enum VoxelColliderOutput
+    {
+        [InspectorName("MeshCollider (Optimized)")]
+        Mesh = 0,
+        [InspectorName("Merged BoxCollider (Editable)")]
+        MergedBoxes = 1,
+        [InspectorName("Individual BoxCollider (Per Voxel)")]
+        IndividualBoxes = 2
+    }
+
+    [HideInInspector] public VoxelColliderOutput voxelColliderOutput = VoxelColliderOutput.Mesh;
+    [HideInInspector] public VoxelColliderOutput voxelColliderActiveOutput = VoxelColliderOutput.Mesh;
+    [HideInInspector] public bool voxelColliderHasActiveOutput;
+    [HideInInspector] public int voxelBoxOccupied;
+    [HideInInspector] public int voxelBoxPlanned;
+    [HideInInspector] public int voxelBoxCreated;
+    [HideInInspector] public string voxelBoxGenerationId;
+    [HideInInspector]
+    [Min(1)]
+    public int voxelBoxMaxCount = 100000;
     [HideInInspector]
     [Tooltip("Voxel Collision에서 복셀 중심의 기여도 합이 이 값 이상이면 점유입니다.")]
     [Range(0.01f, 1.5f)] public float voxelOpacityThreshold = 0.1f;
@@ -709,6 +730,8 @@ public class GaussianPhysicsObject : MonoBehaviour
     void VisitGeneratedBox(Transform node, bool includeInactive, System.Action<Transform, ColliderShapeMarker> visit)
     {
         if (!includeInactive && !node.gameObject.activeInHierarchy)
+            return;
+        if (node.GetComponent<VoxelBoxPart>() != null)
             return;
 
         BoxCollider box = node.GetComponent<BoxCollider>();

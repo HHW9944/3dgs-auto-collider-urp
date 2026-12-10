@@ -135,13 +135,19 @@ public class VoxelColliderBuildSession
 
     public static void Start(GaussianPhysicsObject target)
     {
+        if (target != null && target.voxelColliderOutput != GaussianPhysicsObject.VoxelColliderOutput.Mesh)
+        {
+            VoxelBoxBuildSession.Start(target);
+            return;
+        }
+
         if (Application.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
         {
             Debug.LogWarning("[VoxelCollider] Play 모드에서는 복셀화와 충돌 메시 생성을 실행하지 않습니다. 저장된 MeshCollider를 유지합니다.");
             return;
         }
 
-        if (IsRunning || VoxelCollisionSession.IsRunning)
+        if (IsRunning || VoxelCollisionSession.IsRunning || VoxelBoxBuildSession.IsRunning)
         {
             Debug.LogWarning("[VoxelCollider] 이미 작업이 진행 중입니다. 기존 Collider를 유지합니다.");
             return;
@@ -679,6 +685,9 @@ public class VoxelColliderBuildSession
         target.voxelColliderParts = staged.Count;
         target.voxelPostRemoved = postRemoved;
         target.voxelPostAdded = postAdded;
+        VoxelBoxBuildSession.SuspendActiveBoxes(target);
+        target.voxelColliderActiveOutput = GaussianPhysicsObject.VoxelColliderOutput.Mesh;
+        target.voxelColliderHasActiveOutput = true;
         EditorUtility.SetDirty(target);
         EditorSceneManager.MarkSceneDirty(target.gameObject.scene);
         AssetDatabase.SaveAssets();

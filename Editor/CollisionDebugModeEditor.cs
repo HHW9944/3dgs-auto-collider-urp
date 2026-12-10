@@ -1,9 +1,11 @@
+using GsPhysicsToolkit.Physics;
 using UnityEditor;
 using UnityEngine;
 
 [CustomEditor(typeof(CollisionDebugMode))]
 public class CollisionDebugModeEditor : UnityEditor.Editor
 {
+    static readonly Color SelectedEditableColor = new Color(0.25f, 0.85f, 1f, 1f);
     static GUIStyle labelStyle;
 
     [DrawGizmo(GizmoType.Selected | GizmoType.NonSelected | GizmoType.Active)]
@@ -12,14 +14,65 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
         if (mode == null || !mode.enableCollisionDebugMode || !mode.ShouldDrawHit || string.IsNullOrEmpty(mode.HitLabel))
             return;
 
-        if (labelStyle == null)
+        EnsureLabelStyle();
+        string text = mode.HitLabel;
+        if (mode.TryDescribeVoxel(mode.HitCollider, out string voxelText))
+            text += voxelText;
+        Handles.Label(mode.HitPoint, text, labelStyle);
+    }
+
+    [DrawGizmo(GizmoType.Selected | GizmoType.NonSelected | GizmoType.Active)]
+    static void DrawSelectedEditableCollider(CollisionDebugMode mode, GizmoType gizmoType)
+    {
+        if (mode == null || !mode.enableCollisionDebugMode || !mode.enableVoxelCollisionDebug || !mode.showSelectedEditableCollider)
+            return;
+
+        Transform[] selected = Selection.transforms;
+        if (selected == null || selected.Length == 0)
+            return;
+
+        Matrix4x4 previousMatrix = Gizmos.matrix;
+        Color previousColor = Gizmos.color;
+        Gizmos.color = SelectedEditableColor;
+        for (int i = 0; i < selected.Length; i++)
         {
-            labelStyle = new GUIStyle(EditorStyles.boldLabel);
-            labelStyle.normal.textColor = new Color(1f, 0.95f, 0.4f);
-            labelStyle.fontSize = 12;
+            Transform target = selected[i];
+            if (target == null)
+                continue;
+
+            VoxelBoxPart part = target.GetComponent<VoxelBoxPart>();
+            if (part == null || part.individual)
+                continue;
+
+            BoxCollider box = target.GetComponent<BoxCollider>();
+            if (box == null)
+                continue;
+
+            Gizmos.matrix = box.transform.localToWorldMatrix;
+            Gizmos.DrawWireCube(box.center, box.size);
+            if (!mode.showVoxelColliderInformation)
+                continue;
+
+            EnsureLabelStyle();
+            Vector3 world = box.transform.TransformPoint(box.center);
+            Handles.Label(
+                world,
+                box.name + "\nVoxelMerged\nworld " + world.ToString("F3") + "\ncenter " + box.center.ToString("F3") + "\nsize " + box.size.ToString("F3"),
+                labelStyle);
         }
 
-        Handles.Label(mode.HitPoint, mode.HitLabel, labelStyle);
+        Gizmos.matrix = previousMatrix;
+        Gizmos.color = previousColor;
+    }
+
+    static void EnsureLabelStyle()
+    {
+        if (labelStyle != null)
+            return;
+
+        labelStyle = new GUIStyle(EditorStyles.boldLabel);
+        labelStyle.normal.textColor = new Color(1f, 0.95f, 0.4f);
+        labelStyle.fontSize = 12;
     }
 
     public override void OnInspectorGUI()
@@ -47,7 +100,8 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
         EditorGUILayout.Space();
         EditorGUILayout.LabelField("충돌 추적", EditorStyles.boldLabel);
         EditorGUI.BeginDisabledGroup(!debugEnabled);
-        EditorGUILayout.PropertyField(serializedObject.FindProperty("ball"), new GUIContent("Ball Rigidbody"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("targetRigidbody"), new GUIContent("Target Rigidbody"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("logCollisionDiagnostics"), new GUIContent("Log Collision Diagnostics"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("showInGameView"), new GUIContent("Show In Game View"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("highlightSeconds"), new GUIContent("Highlight Seconds"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("keepHitCollidersVisible"), new GUIContent("Keep Hit Colliders Visible"));
@@ -66,8 +120,24 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
         EditorGUILayout.PropertyField(serializedObject.FindProperty("debugPause"), new GUIContent("Debug Pause"));
         EditorGUILayout.PropertyField(serializedObject.FindProperty("physicsObject"));
         EditorGUILayout.HelpBox(
-            "Ball이 비어 있으면 Play 중에 생성된 공 Rigidbody를 자동으로 추적합니다. Show Only Last Hit Collider가 켜져 있으면 Cyan/Green/Orange 체크와 관계없이 충돌한 박스만 표시됩니다.",
+            "Target Rigidbody가 비어 있으면 Play 중에 나타난 Rigidbody를 자동으로 추적합니다. 지정하면 그 Rigidbody만 추적합니다. Show Only Last Hit Collider는 Cyan/Green/Orange 그룹만 숨기고, 충돌한 Voxel BoxCollider 표시는 유지합니다. Log Collision Diagnostics는 Relay 연결과 기록되지 않은 충돌 이유를 한 번씩만 출력합니다.",
             MessageType.None);
+        EditorGUI.EndDisabledGroup();
+
+        EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Voxel Collision Debug", EditorStyles.boldLabel);
+        EditorGUI.BeginDisabledGroup(!debugEnabled);
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("enableVoxelCollisionDebug"), new GUIContent("Enable Voxel Collision Debug"));
+        EditorGUI.BeginDisabledGroup(!serializedObject.FindProperty("enableVoxelCollisionDebug").boolValue);
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showSelectedEditableCollider"), new GUIContent("Show Selected Editable Collider"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showIndividualCollisionHighlight"), new GUIContent("Show Individual Collision Highlight"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelContactPoints"), new GUIContent("Show Contact Points"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelCollisionNormals"), new GUIContent("Show Collision Normals"));
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("showVoxelColliderInformation"), new GUIContent("Show Collider Information"));
+        EditorGUILayout.HelpBox(
+            "Editable은 현재 선택한 Merged BoxCollider만 현재 Transform, Center, Size로 그립니다. Individual은 충돌한 복셀만 표시합니다. 선택 전용 표시는 선택을 해제하면 사라집니다.",
+            MessageType.None);
+        EditorGUI.EndDisabledGroup();
         EditorGUI.EndDisabledGroup();
 
         EditorGUILayout.Space();
@@ -89,7 +159,10 @@ public class CollisionDebugModeEditor : UnityEditor.Editor
 
         EditorGUILayout.Space();
         EditorGUILayout.LabelField("마지막 충돌", EditorStyles.boldLabel);
-        EditorGUILayout.LabelField("기록", mode.HitLabel);
+        string record = mode.HitLabel;
+        if (mode.TryDescribeVoxel(mode.HitCollider, out string voxelText))
+            record += voxelText;
+        EditorGUILayout.LabelField("기록", record, EditorStyles.wordWrappedLabel);
     }
 
     void OnEnable()

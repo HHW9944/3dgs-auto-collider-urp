@@ -67,46 +67,63 @@ public partial class CollisionDebugMode
         if (!enableCollisionDebugMode || collision == null)
             return;
 
-        BoxCollider box = collision.collider as BoxCollider;
-        if (box == null || !BelongsToToolkit(box))
+        if (ended)
+        {
+            EndContactsForBody(body);
+            return;
+        }
+
+        if (CollectToolkitContacts(collision) == 0)
+        {
+            NoteRejected(body, collision);
+            return;
+        }
+
+        for (int i = 0; i < resolvedContacts.Count; i++)
+            UpsertLiveContact(body, resolvedContacts[i]);
+    }
+
+    void UpsertLiveRaw(Rigidbody body, BoxCollider box, Vector3 point, Vector3 normal, Collider counterpart)
+    {
+        UpsertLiveContact(body, new ResolvedContact
+        {
+            box = box,
+            point = point,
+            normal = normal,
+            hasContact = false
+        });
+        if (liveContacts.TryGetValue(new ContactKey(box), out LiveContact live) && live.sphere == null)
+            live.sphere = counterpart as SphereCollider;
+    }
+
+    void UpsertLiveContact(Rigidbody body, ResolvedContact resolved)
+    {
+        BoxCollider box = resolved.box;
+        if (box == null)
             return;
 
         ContactKey id = new ContactKey(box);
-        if (ended)
-        {
-            if (liveContacts.TryGetValue(id, out LiveContact existing) && existing.box != null)
-                Debug.Log("[CollisionDebug] 접촉 종료 " + existing.box.name + " / " + existing.kindName, existing.box);
-            if (hitCollider == box)
-                hitExpireTime = Time.unscaledTime + Mathf.Max(0f, highlightSeconds);
-            liveContacts.Remove(id);
-            liveOrder.Remove(id);
-            return;
-        }
-
-        ContactPoint best = collision.GetContact(0);
-        for (int i = 1; i < collision.contactCount; i++)
-        {
-            ContactPoint candidate = collision.GetContact(i);
-            if (candidate.separation < best.separation)
-                best = candidate;
-        }
-
-        LiveContact live = null;
-        if (!liveContacts.TryGetValue(id, out live))
+        if (!liveContacts.TryGetValue(id, out LiveContact live))
         {
             live = new LiveContact();
             liveContacts.Add(id, live);
             liveOrder.Add(id);
         }
 
+        ContactPoint contact = resolved.contact;
         live.box = box;
-        live.body = body;
-        live.sphere = best.thisCollider as SphereCollider;
+        if (live.body == null || !OwnsToolkitBox(body, box))
+            live.body = body;
+        live.sphere = contact.thisCollider as SphereCollider;
+        if (live.sphere == null)
+            live.sphere = contact.otherCollider as SphereCollider;
         if (live.sphere == null && body != null)
             live.sphere = body.GetComponent<SphereCollider>();
-        live.point = best.point;
-        live.normal = best.normal.sqrMagnitude > 1e-8f ? best.normal.normalized : Vector3.up;
-        live.separation = best.separation;
+        live.point = resolved.point;
+        live.normal = resolved.normal;
+        if (hitCollider == box)
+            hitNormal = live.normal;
+        live.separation = resolved.hasContact ? contact.separation : 0f;
         live.kindName = KindNameOf(box);
         live.face = ClassifyFace(box, live.point, live.normal);
         RememberHit(box, live.face);
@@ -116,8 +133,39 @@ public partial class CollisionDebugMode
             live.loggedAxis = live.face.axis;
             live.loggedSign = live.face.sign;
             live.loggedAmbiguous = live.face.ambiguous;
-            LogContact(live);
+            TryDescribeVoxel(box, out string voxelText);
+            LogContact(live, voxelText);
         }
+    }
+
+    void EndContactsForBody(Rigidbody body)
+    {
+        if (body == null)
+            return;
+
+        int removed = 0;
+        for (int i = liveOrder.Count - 1; i >= 0; i--)
+        {
+            ContactKey id = liveOrder[i];
+            if (!liveContacts.TryGetValue(id, out LiveContact existing))
+                continue;
+            if (existing.body != body && !OwnsToolkitBox(body, existing.box))
+                continue;
+
+            if (hitCollider != null && existing.box == hitCollider)
+                hitExpireTime = Time.unscaledTime + Mathf.Max(0f, highlightSeconds);
+            liveContacts.Remove(id);
+            liveOrder.RemoveAt(i);
+            removed++;
+        }
+
+        if (removed > 0 && logCollisionDiagnostics)
+            Debug.Log("[CollisionDebug] 접촉 종료 " + body.name + " / " + removed + "개", body);
+    }
+
+    static bool OwnsToolkitBox(Rigidbody body, BoxCollider box)
+    {
+        return body != null && box != null && box.attachedRigidbody == body;
     }
 
     public bool IsLiveContact(BoxCollider box)
@@ -129,14 +177,10 @@ public partial class CollisionDebugMode
     {
         liveContacts.Clear();
         liveOrder.Clear();
-        if (contactMesh != null)
-            Destroy(contactMesh);
-        if (faceMesh != null)
-            Destroy(faceMesh);
-        if (gizmoFaceMesh != null)
-            Destroy(gizmoFaceMesh);
-        if (faceMaterial != null)
-            Destroy(faceMaterial);
+        DestroyOwned(contactMesh);
+        DestroyOwned(faceMesh);
+        DestroyOwned(gizmoFaceMesh);
+        DestroyOwned(faceMaterial);
         contactMesh = null;
         faceMesh = null;
         gizmoFaceMesh = null;
@@ -173,19 +217,26 @@ public partial class CollisionDebugMode
 
     void DrawContactMarks(LiveContact live, bool drawSphere)
     {
-        if (!IsKept(live.box))
+        VoxelDrawPolicy policy = PolicyFor(live.box);
+        if (!IsKept(live.box) && policy.body)
         {
             DrawContactFaceGizmo(live);
             Gizmos.color = LiveColor;
             DrawWire(live.box);
         }
         Gizmos.matrix = Matrix4x4.identity;
-        Gizmos.color = ContactColor;
-        Gizmos.DrawSphere(live.point, Mathf.Max(MarkerSize(live), 0.04f));
-        Gizmos.color = NormalColor;
-        Vector3 arrowEnd = live.point + live.normal * ArrowLength(live);
-        Gizmos.DrawLine(live.point, arrowEnd);
-        Gizmos.DrawSphere(arrowEnd, MarkerSize(live) * 0.65f);
+        if (policy.point)
+        {
+            Gizmos.color = ContactColor;
+            Gizmos.DrawSphere(live.point, Mathf.Max(MarkerSize(live), 0.04f));
+        }
+        if (policy.normal)
+        {
+            Gizmos.color = NormalColor;
+            Vector3 arrowEnd = live.point + live.normal * ArrowLength(live);
+            Gizmos.DrawLine(live.point, arrowEnd);
+            Gizmos.DrawSphere(arrowEnd, MarkerSize(live) * 0.65f);
+        }
         if (drawSphere)
             DrawSphere(live);
     }
@@ -221,6 +272,8 @@ public partial class CollisionDebugMode
 
         if (keepHitCollidersVisible)
             AppendKeptHits();
+
+        AppendVoxelHitMarkers();
 
         if (isolateCurrentContact && LiveContactCount > 0)
         {
@@ -268,18 +321,43 @@ public partial class CollisionDebugMode
 
     void AppendContactLines(LiveContact live)
     {
-        if (!IsKept(live.box))
+        VoxelDrawPolicy policy = PolicyFor(live.box);
+        if (!IsKept(live.box) && policy.body)
         {
             AppendBoxLines(live.box, LiveColor);
             AppendContactFace(live);
         }
         float marker = MarkerSize(live);
-        AppendCross(live.point, marker, ContactColor);
-        Vector3 end = live.point + live.normal * ArrowLength(live);
-        AddLine(live.point, end, NormalColor);
-        AppendCross(end, marker * 0.7f, NormalColor);
+        if (policy.point)
+            AppendCross(live.point, marker, ContactColor);
+        if (policy.normal)
+        {
+            Vector3 end = live.point + live.normal * ArrowLength(live);
+            AddLine(live.point, end, NormalColor);
+            AppendCross(end, marker * 0.7f, NormalColor);
+        }
         if (TrySphere(live, out Vector3 center, out float radius))
             AppendWireSphere(center, radius, SphereColor);
+    }
+
+    void AppendVoxelHitMarkers()
+    {
+        if (!ShouldDrawHit || hitCollider == null || IsLiveContact(hitCollider))
+            return;
+
+        VoxelDrawPolicy policy = PolicyFor(hitCollider);
+        if (!policy.voxel)
+            return;
+
+        float marker = Mathf.Max(hitCollider.size.magnitude * 0.04f, 0.05f);
+        if (policy.point)
+            AppendCross(hitPoint, marker, ContactColor);
+        if (!policy.normal || hitNormal.sqrMagnitude <= 1e-8f)
+            return;
+
+        Vector3 end = hitPoint + hitNormal * Mathf.Max(marker * 8f, 0.25f);
+        AddLine(hitPoint, end, NormalColor);
+        AppendCross(end, marker * 0.7f, NormalColor);
     }
 
     void AppendContactFace(LiveContact live)
@@ -354,9 +432,12 @@ public partial class CollisionDebugMode
                 continue;
             }
 
-            AppendBoxLines(kept.box, LiveColor);
-            for (int faceIndex = 0; faceIndex < kept.faces.Count; faceIndex++)
-                AppendFaceQuad(kept.box, kept.faces[faceIndex]);
+            if (PolicyFor(kept.box).body)
+            {
+                AppendBoxLines(kept.box, LiveColor);
+                for (int faceIndex = 0; faceIndex < kept.faces.Count; faceIndex++)
+                    AppendFaceQuad(kept.box, kept.faces[faceIndex]);
+            }
         }
     }
 
@@ -377,10 +458,13 @@ public partial class CollisionDebugMode
                 continue;
             }
 
-            Gizmos.color = LiveColor;
-            DrawWire(kept.box);
-            for (int faceIndex = 0; faceIndex < kept.faces.Count; faceIndex++)
-                AppendKeptGizmoFace(kept.box, kept.faces[faceIndex]);
+            if (PolicyFor(kept.box).body)
+            {
+                Gizmos.color = LiveColor;
+                DrawWire(kept.box);
+                for (int faceIndex = 0; faceIndex < kept.faces.Count; faceIndex++)
+                    AppendKeptGizmoFace(kept.box, kept.faces[faceIndex]);
+            }
         }
 
         Gizmos.matrix = Matrix4x4.identity;
@@ -801,7 +885,7 @@ public partial class CollisionDebugMode
         return label;
     }
 
-    static void LogContact(LiveContact live)
+    static void LogContact(LiveContact live, string extra)
     {
         if (live == null || live.box == null)
             return;
@@ -813,7 +897,8 @@ public partial class CollisionDebugMode
             + "  면 " + FaceLabel(live.face)
             + "  점 " + live.point.ToString("F3")
             + "  법선 " + live.normal.ToString("F3")
-            + "  속도 " + velocity.ToString("F3"),
+            + "  속도 " + velocity.ToString("F3")
+            + extra,
             live.box);
     }
 
